@@ -83,12 +83,13 @@ func (a *App) newTrackPage(h header, contextURI string, tracks []spotify.Track, 
 		appendTo(actions, &gap.Widget)
 		appendTo(actions, &filterEntry(v, h.title).Widget)
 		appendTo(actions, &sortMenu(v, h.sortable).Widget)
+		appendTo(actions, &sortDirection(v).Widget)
 	}
 	actions.AddCssClass("page-actions")
 
 	root := vbox(0, &head.Widget, &actions.Widget)
 	if len(tracks) > 0 {
-		appendTo(root, v.columnHeader())
+		appendTo(root, v.columnHeader(h.sortable != ""))
 	}
 	appendTo(root, v.root)
 	return trackPage{root: &root.Widget, list: v, refresh: refresh}
@@ -135,31 +136,47 @@ func filterEntry(v *trackListView, title string) *gtk.SearchEntry {
 
 // sortMenu picks the list's order; source names the order the tracks come in.
 func sortMenu(v *trackListView, source string) *gtk.MenuButton {
-	box := vbox(0)
-	items := make([]*gtk.Button, len(orderNames))
-	for o, name := range orderNames {
-		if trackOrder(o) == orderSource {
-			name = source
+	name := func(o trackOrder) string {
+		if o == orderSource {
+			return source
 		}
-		items[o] = menuItem(name, nil)
-		appendTo(box, &items[o].Widget)
+		return orderNames[o]
 	}
+	box := vbox(0)
 	mb, pop := popoverButton("", "Sort", &box.Widget)
-	mb.SetLabel(source)
+	for o := range orderNames {
+		o := trackOrder(o)
+		appendTo(box, &menuItem(name(o), func() {
+			s := trackSort{order: o}
+			if o == v.sort.order {
+				s.desc = v.sort.desc
+			}
+			v.setSort(s)
+			pop.Popdown()
+		}).Widget)
+	}
 	mb.AddCssClass("flat")
 	mb.SetValign(gtk.AlignCenterValue)
-	for o, b := range items {
-		name := orderNames[o]
-		if trackOrder(o) == orderSource {
-			name = source
-		}
-		onClicked(b, func() {
-			v.setOrder(trackOrder(o))
-			mb.SetLabel(name)
-			pop.Popdown()
-		})
-	}
+	v.onSortChanged(func() { mb.SetLabel(name(v.sort.order)) })
 	return mb
+}
+
+// sortDirection reverses the list's order.
+func sortDirection(v *trackListView) *gtk.Button {
+	b := button("", "view-sort-ascending-symbolic", func() {
+		v.setSort(trackSort{order: v.sort.order, desc: !v.sort.desc})
+	}, "flat", "circular")
+	b.SetValign(gtk.AlignCenterValue)
+	v.onSortChanged(func() {
+		if v.sort.desc {
+			b.SetIconName("view-sort-descending-symbolic")
+			b.SetTooltipText("Descending")
+		} else {
+			b.SetIconName("view-sort-ascending-symbolic")
+			b.SetTooltipText("Ascending")
+		}
+	})
+	return b
 }
 
 // trackStats is "12 songs · 48 min".

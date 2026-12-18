@@ -12,10 +12,10 @@ import (
 	"github.com/nils/spotify/internal/backend"
 )
 
-// devicePanel is the Spotify Connect picker. A button in the player bar opens
-// a popover with the device that plays, its volume, and the account's other
-// devices; picking one moves the playback there. A strip under the player bar
-// names the device while it is not this one.
+// devicePanel is the Spotify Connect picker. A button beside the search bar
+// opens a popover with the device that plays, its volume, and the account's
+// other devices; picking one moves the playback there. A strip under the
+// player bar names the device while it is not this one.
 type devicePanel struct {
 	app *App
 
@@ -71,7 +71,6 @@ func newDevicePanel(a *App) *devicePanel {
 
 	var popover *gtk.Popover
 	d.button, popover = popoverButton("sg-devices-symbolic", "Connect to a device", &content.Widget)
-	d.button.SetDirection(gtk.ArrowUpValue)
 	d.button.AddCssClass("flat")
 	d.button.AddCssClass("circular")
 	onShow(&popover.Widget, a.refreshDevices)

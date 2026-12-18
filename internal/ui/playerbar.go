@@ -34,7 +34,6 @@ type playerBar struct {
 	seekLater debouncer
 
 	queueBtn *gtk.ToggleButton
-	devices  *devicePanel
 	volIcon  *gtk.Button
 	volume   *gtk.Scale
 
@@ -113,8 +112,7 @@ func newPlayerBar(a *App) *playerBar {
 	b.queueBtn.AddCssClass("flat")
 	b.queueBtn.AddCssClass("circular")
 	b.queueBtn.SetTooltipText("Queue")
-	b.devices = newDevicePanel(a)
-	right := hbox(4, &b.queueBtn.Widget, &b.devices.button.Widget, &b.volIcon.Widget, &b.volume.Widget)
+	right := hbox(4, &b.queueBtn.Widget, &b.volIcon.Widget, &b.volume.Widget)
 	right.SetValign(gtk.AlignCenterValue)
 
 	cb := gtk.NewCenterBox()
@@ -125,8 +123,7 @@ func newPlayerBar(a *App) *playerBar {
 	cb.SetEndWidget(&right.Widget)
 	right.Unref()
 	cb.AddCssClass("player-bar")
-	root := vbox(0, &cb.Widget, &b.devices.strip.Widget)
-	b.root = &root.Widget
+	b.root = &cb.Widget
 	b.setTrack(nil)
 	return b
 }

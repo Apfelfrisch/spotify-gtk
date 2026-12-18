@@ -136,7 +136,7 @@ func (a *App) refreshDevices() {
 }
 
 func (a *App) setDevices(devs *backend.Devices) {
-	a.bar.devices.update(devs)
+	a.devices.update(devs)
 	wasRemote := a.remote != nil
 	a.remote = nil
 	if r := devs.Remote(); r != nil {
@@ -213,7 +213,7 @@ func (a *App) playingContext() string {
 func (a *App) showVolume(pct float64) {
 	a.volume = pct
 	a.bar.setVolume(pct)
-	a.bar.devices.setVolume(pct)
+	a.devices.setVolume(pct)
 }
 
 func percent(v, max uint32) float64 {

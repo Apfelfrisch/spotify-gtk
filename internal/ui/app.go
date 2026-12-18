@@ -73,10 +73,11 @@ type App struct {
 	remote     *backend.Device
 	contextURI string
 
-	bar   *playerBar
-	side  *sidebar
-	login *loginView
-	setup *setupView
+	bar     *playerBar
+	devices *devicePanel
+	side    *sidebar
+	login   *loginView
+	setup   *setupView
 
 	root        *gtk.Stack
 	toasts      *adw.ToastOverlay
@@ -217,6 +218,7 @@ func (a *App) build() {
 	a.login = newLoginView(a)
 	a.setup = newSetupView(a)
 	a.bar = newPlayerBar(a)
+	a.devices = newDevicePanel(a)
 	a.side = newSidebar(a)
 	a.search = newSearchView(a)
 
@@ -243,6 +245,8 @@ func (a *App) build() {
 	a.viewTitle.Unref()
 	header.PackEnd(&a.searchEntry.Widget)
 	a.searchEntry.Unref()
+	header.PackEnd(&a.devices.button.Widget)
+	a.devices.button.Unref()
 
 	a.content = adw.NewBin()
 	a.content.SetVexpand(true)
@@ -267,8 +271,9 @@ func (a *App) build() {
 	mainView := adw.NewToolbarView()
 	mainView.SetContent(&split.Widget)
 	split.Unref()
-	mainView.AddBottomBar(a.bar.root)
-	a.bar.root.Unref()
+	bottom := vbox(0, a.bar.root, &a.devices.strip.Widget)
+	mainView.AddBottomBar(&bottom.Widget)
+	bottom.Unref()
 	mainView.SetBottomBarStyle(adw.ToolbarRaisedBorderValue)
 
 	a.root = gtk.NewStack()

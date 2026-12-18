@@ -33,6 +33,38 @@ var orderNames = [...]string{
 	orderDuration: "Duration",
 }
 
+// trackSort is a list's order and whether it is reversed.
+type trackSort struct {
+	order trackOrder
+	desc  bool
+}
+
+// cycle is the sort after clicking o's column: o ascending, then o
+// descending, then back to the source order.
+func (s trackSort) cycle(o trackOrder) trackSort {
+	switch {
+	case s.order != o:
+		return trackSort{order: o}
+	case !s.desc:
+		return trackSort{order: o, desc: true}
+	}
+	return trackSort{}
+}
+
+// sortTracks orders tracks in place; ties keep their source order.
+func (s trackSort) sortTracks(tracks []spotify.Track) {
+	c := compareTracks(s.order)
+	switch {
+	case c == nil && s.desc:
+		slices.Reverse(tracks)
+	case c == nil:
+	case s.desc:
+		slices.SortStableFunc(tracks, func(a, b spotify.Track) int { return c(b, a) })
+	default:
+		slices.SortStableFunc(tracks, c)
+	}
+}
+
 func compareTracks(order trackOrder) func(a, b spotify.Track) int {
 	fold := strings.ToLower
 	switch order {
@@ -78,7 +110,9 @@ type trackListView struct {
 	all    []spotify.Track
 	tracks []spotify.Track
 	query  string
-	order  trackOrder
+	sort   trackSort
+	// sortChanged are run whenever sort changes.
+	sortChanged []func()
 	// Set before the list is shown to drop columns from its rows.
 	hideAlbum       bool
 	hideQueueAction bool
@@ -197,8 +231,8 @@ func durationLabel(text string) *gtk.Label {
 }
 
 // columnHeader names the list's columns; it lines up with the rows above
-// which it is placed.
-func (v *trackListView) columnHeader() *gtk.Widget {
+// which it is placed. In a sortable list, clicking a column sorts by it.
+func (v *trackListView) columnHeader(sortable bool) *gtk.Widget {
 	idx := label("#", "track-column")
 	idx.SetXalign(0.5)
 	idx.SetSizeRequest(leadWidth, -1)
@@ -208,15 +242,9 @@ func (v *trackListView) columnHeader() *gtk.Widget {
 		gap.SetSizeRequest(rowCover, -1)
 		appendTo(box, &gap.Widget)
 	}
-	title := label("TITLE", "track-column")
-	title.SetHexpand(true)
-	title.SetMaxWidthChars(1)
-	appendTo(box, &title.Widget)
+	appendTo(box, v.textColumn("TITLE", orderTitle, sortable))
 	if !v.hideAlbum {
-		album := label("ALBUM", "track-column")
-		album.SetHexpand(true)
-		album.SetMaxWidthChars(1)
-		appendTo(box, &album.Widget)
+		appendTo(box, v.textColumn("ALBUM", orderAlbum, sortable))
 	}
 	// Room for the row's queue and like buttons: unseen copies of them, so
 	// the widths match whatever the theme makes of them.
@@ -231,15 +259,77 @@ func (v *trackListView) columnHeader() *gtk.Widget {
 	dur.SetChild(&width.Widget)
 	width.Unref()
 	clock := gtk.NewImageFromIconName("preferences-system-time-symbolic")
-	clock.SetHalign(gtk.AlignEndValue)
 	clock.SetTooltipText("Duration")
 	clock.AddCssClass("track-column")
-	dur.AddOverlay(&clock.Widget)
-	clock.Unref()
+	var heading *gtk.Widget = &clock.Widget
+	if sortable {
+		heading = v.sortHeading(heading, orderDuration, true)
+	}
+	heading.SetHalign(gtk.AlignEndValue)
+	dur.AddOverlay(heading)
+	heading.Unref()
 	appendTo(box, &dur.Widget)
 
 	box.AddCssClass("track-columns")
 	return &box.Widget
+}
+
+// textColumn heads a column that shares the row's spare width with the
+// others; like the rows' labels it asks for next to none of its own.
+func (v *trackListView) textColumn(name string, o trackOrder, sortable bool) *gtk.Widget {
+	l := label(name, "track-column")
+	if !sortable {
+		l.SetHexpand(true)
+		l.SetMaxWidthChars(1)
+		return &l.Widget
+	}
+	space := hbox(0)
+	space.SetHexpand(true)
+	cell := gtk.NewOverlay()
+	cell.SetChild(&space.Widget)
+	space.Unref()
+	heading := v.sortHeading(&l.Widget, o, false)
+	heading.SetHalign(gtk.AlignStartValue)
+	cell.AddOverlay(heading)
+	heading.Unref()
+	return &cell.Widget
+}
+
+// sortHeading makes content a button that cycles the list's sort through
+// o, with an arrow showing the direction while o is the order.
+func (v *trackListView) sortHeading(content *gtk.Widget, o trackOrder, arrowFirst bool) *gtk.Widget {
+	arrow := gtk.NewImage()
+	arrow.SetPixelSize(12)
+	arrow.AddCssClass("track-column")
+	box := hbox(4, content)
+	if arrowFirst {
+		box.Prepend(&arrow.Widget)
+		arrow.Unref()
+	} else {
+		appendTo(box, &arrow.Widget)
+	}
+	b := gtk.NewButton()
+	b.SetChild(&box.Widget)
+	box.Unref()
+	b.AddCssClass("flat")
+	b.AddCssClass("column-sort")
+	b.SetValign(gtk.AlignCenterValue)
+	onClicked(b, func() { v.setSort(v.sort.cycle(o)) })
+	v.onSortChanged(func() {
+		active := v.sort.order == o
+		arrow.SetVisible(active)
+		if active {
+			b.AddCssClass("sorted")
+		} else {
+			b.RemoveCssClass("sorted")
+		}
+		if v.sort.desc {
+			arrow.SetFromIconName("pan-down-symbolic")
+		} else {
+			arrow.SetFromIconName("pan-up-symbolic")
+		}
+	})
+	return &b.Widget
 }
 
 func (v *trackListView) build() {
@@ -310,16 +400,25 @@ func (v *trackListView) setQuery(q string) {
 	v.apply()
 }
 
-func (v *trackListView) setOrder(o trackOrder) {
-	if o == v.order {
+func (v *trackListView) setSort(s trackSort) {
+	if s == v.sort {
 		return
 	}
-	v.order = o
+	v.sort = s
 	v.apply()
+	for _, f := range v.sortChanged {
+		f()
+	}
+}
+
+// onSortChanged runs f now and whenever the list's sort changes.
+func (v *trackListView) onSortChanged(f func()) {
+	v.sortChanged = append(v.sortChanged, f)
+	f()
 }
 
 // reordered reports whether the shown tracks differ from all.
-func (v *trackListView) reordered() bool { return v.query != "" || v.order != orderSource }
+func (v *trackListView) reordered() bool { return v.query != "" || v.sort != trackSort{} }
 
 // apply recomputes the shown tracks from all, query and order.
 func (v *trackListView) apply() {
@@ -329,9 +428,7 @@ func (v *trackListView) apply() {
 		if v.query != "" {
 			shown = slices.DeleteFunc(shown, func(t spotify.Track) bool { return !matches(t, v.query) })
 		}
-		if c := compareTracks(v.order); c != nil {
-			slices.SortStableFunc(shown, c)
-		}
+		v.sort.sortTracks(shown)
 	}
 	n := uint32(len(v.tracks))
 	v.tracks = shown
