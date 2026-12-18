@@ -60,14 +60,7 @@ func (a *App) newStyleMenu() *gtk.MenuButton {
 	box.SetMarginStart(6)
 	box.SetMarginEnd(6)
 
-	pop := gtk.NewPopover()
-	pop.SetChild(&box.Widget)
-	box.Unref()
-	mb := gtk.NewMenuButton()
-	mb.SetIconName("open-menu-symbolic")
-	mb.SetTooltipText("Main Menu")
-	mb.SetPopover(pop)
-	pop.Unref()
+	mb, _ := popoverButton("open-menu-symbolic", "Main Menu", &box.Widget)
 	return mb
 }
 

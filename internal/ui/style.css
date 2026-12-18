@@ -95,3 +95,33 @@ flowboxchild {
 .artist-links link:hover {
   text-decoration: underline;
 }
+
+.connect-panel {
+  padding: 12px 6px 6px 6px;
+}
+
+.connect-card {
+  padding: 16px;
+}
+
+.connect-track.toggled {
+  color: @accent_color;
+}
+
+.connect-list {
+  padding: 0;
+  background: none;
+}
+
+.connect-empty {
+  margin: 0 6px;
+}
+
+.connect-strip {
+  border-radius: 0;
+  min-height: 0;
+  padding: 3px 16px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  font-size: 0.9em;
+}

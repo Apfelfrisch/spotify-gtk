@@ -7,6 +7,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 
 	"github.com/nils/spotify/internal/backend"
+	"github.com/nils/spotify/internal/spotify"
 )
 
 // playerBar is the bottom "now playing" strip.
@@ -31,9 +32,9 @@ type playerBar struct {
 	seekLater debouncer
 
 	queueBtn *gtk.ToggleButton
+	devices  *devicePanel
 	volIcon  *gtk.Button
 	volume   *gtk.Scale
-	volLater debouncer
 
 	playing     bool
 	shuffle     bool
@@ -42,7 +43,7 @@ type playerBar struct {
 }
 
 func newPlayerBar(a *App) *playerBar {
-	b := &playerBar{app: a, seekLater: debouncer{d: 250 * time.Millisecond}, volLater: debouncer{d: 150 * time.Millisecond}}
+	b := &playerBar{app: a, seekLater: debouncer{d: 250 * time.Millisecond}}
 
 	b.cover = newCover(a.tex, 56)
 	b.title = label("Nothing playing", "heading")
@@ -102,19 +103,16 @@ func newPlayerBar(a *App) *playerBar {
 
 	b.volIcon = button("", "audio-volume-high-symbolic", a.toggleMute, "flat", "circular")
 	b.volIcon.SetTooltipText("Mute")
-	b.volume = gtk.NewScaleWithRange(gtk.OrientationHorizontalValue, 0, 100, 1)
-	b.volume.SetDrawValue(false)
+	b.volume = newVolumeScale(a)
 	b.volume.SetSizeRequest(120, -1)
 	b.volume.SetValue(100)
-	onUserChange(b.volume, func(v float64) {
-		b.volLater.run(func() { a.setVolumePercent(v) })
-	})
 	b.queueBtn = gtk.NewToggleButton()
 	b.queueBtn.SetIconName("view-list-bullet-symbolic")
 	b.queueBtn.AddCssClass("flat")
 	b.queueBtn.AddCssClass("circular")
 	b.queueBtn.SetTooltipText("Queue")
-	right := hbox(4, &b.queueBtn.Widget, &b.volIcon.Widget, &b.volume.Widget)
+	b.devices = newDevicePanel(a)
+	right := hbox(4, &b.queueBtn.Widget, &b.devices.button.Widget, &b.volIcon.Widget, &b.volume.Widget)
 	right.SetValign(gtk.AlignCenterValue)
 
 	cb := gtk.NewCenterBox()
@@ -125,7 +123,8 @@ func newPlayerBar(a *App) *playerBar {
 	cb.SetEndWidget(&right.Widget)
 	right.Unref()
 	cb.AddCssClass("player-bar")
-	b.root = &cb.Widget
+	root := vbox(0, &cb.Widget, &b.devices.strip.Widget)
+	b.root = &root.Widget
 	return b
 }
 
@@ -144,7 +143,7 @@ func (b *playerBar) setTrack(t *backend.Track) {
 	b.cover.setURL(t.CoverURL)
 	b.setPosition(t.Position, int64(t.Duration))
 	b.refreshLike()
-	b.resolve(t.URI)
+	b.resolve(t.URI, t.CoverURL == "")
 }
 
 // refreshLike shows the playing track's library state from the client cache.
@@ -157,8 +156,9 @@ func (b *playerBar) refreshLike() {
 
 // resolve fetches from the Web API what the player does not report about
 // the playing track: its artist IDs, which turn the artist names into links,
-// and whether it is in the library.
-func (b *playerBar) resolve(uri string) {
+// whether it is in the library, and, if needCover (another device reports
+// none), its cover.
+func (b *playerBar) resolve(uri string, needCover bool) {
 	a := b.app
 	id, ok := strings.CutPrefix(uri, "spotify:track:")
 	if !ok || !a.webAPIReady() {
@@ -178,6 +178,9 @@ func (b *playerBar) resolve(uri string) {
 			}
 			if t != nil {
 				b.artist.set("", t.Artists, "")
+				if needCover {
+					b.cover.setURL(spotify.SmallestImage(t.Album.Images, 300))
+				}
 			}
 			b.refreshLike()
 		}, nil
@@ -218,12 +221,9 @@ func (b *playerBar) setPosition(pos, dur int64) {
 	}
 }
 
-func (b *playerBar) setVolume(v, max uint32) {
-	if max == 0 {
-		max = 100
-	}
-	b.volume.SetValue(float64(v) * 100 / float64(max))
-	if v == 0 {
+func (b *playerBar) setVolume(pct float64) {
+	b.volume.SetValue(pct)
+	if pct == 0 {
 		b.volIcon.SetIconName("audio-volume-muted-symbolic")
 		b.volIcon.SetTooltipText("Unmute")
 	} else {
@@ -232,17 +232,35 @@ func (b *playerBar) setVolume(v, max uint32) {
 	}
 }
 
-func setToggled(btn *gtk.Button, on bool) {
+// newVolumeScale is a 0..100 slider for the volume of the device that plays.
+func newVolumeScale(a *App) *gtk.Scale {
+	s := gtk.NewScaleWithRange(gtk.OrientationHorizontalValue, 0, 100, 1)
+	s.SetDrawValue(false)
+	later := &debouncer{d: 150 * time.Millisecond}
+	onUserChange(s, func(v float64) {
+		later.run(func() { a.setVolumePercent(v) })
+	})
+	return s
+}
+
+func setToggled(w *gtk.Widget, on bool) {
 	if on {
-		btn.AddCssClass("toggled")
+		w.AddCssClass("toggled")
 	} else {
-		btn.RemoveCssClass("toggled")
+		w.RemoveCssClass("toggled")
 	}
+}
+
+// setRemote switches the bar to driving another device, which takes no
+// shuffle or repeat commands.
+func (b *playerBar) setRemote(on bool) {
+	b.shuffleBtn.SetSensitive(!on)
+	b.repeatBtn.SetSensitive(!on)
 }
 
 func (b *playerBar) setShuffle(on bool) {
 	b.shuffle = on
-	setToggled(b.shuffleBtn, on)
+	setToggled(&b.shuffleBtn.Widget, on)
 }
 
 func (b *playerBar) setRepeat(ctx, track bool) {
@@ -252,5 +270,5 @@ func (b *playerBar) setRepeat(ctx, track bool) {
 	} else {
 		b.repeatBtn.SetIconName("media-playlist-repeat-symbolic")
 	}
-	setToggled(b.repeatBtn, ctx || track)
+	setToggled(&b.repeatBtn.Widget, ctx || track)
 }

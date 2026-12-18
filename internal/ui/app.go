@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,11 +63,11 @@ type App struct {
 	user *spotify.User
 
 	// player state (main thread only)
-	track     *backend.Track
-	clock     playClock
-	volume    uint32
-	volumeMax uint32
-	lastVol   uint32
+	track      *backend.Track
+	clock      playClock
+	volume     float64 // percent, of the device that plays
+	lastVolume float64
+	remote     *backend.Device
 
 	bar   *playerBar
 	side  *sidebar
@@ -116,7 +115,7 @@ func (e *histEntry) release() {
 
 // New prepares the UI. Call SetBackend and SetConfig before Run.
 func New(log *slog.Logger, imgCache *images.Cache) *App {
-	a := &App{log: log, tex: newTextures(imgCache, 400), volumeMax: 100, AutoOpenBrowser: true, clock: playClock{now: time.Now}}
+	a := &App{log: log, tex: newTextures(imgCache, 400), AutoOpenBrowser: true, clock: playClock{now: time.Now}}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.adw = adw.NewApplication(appID, gio.GApplicationNonUniqueValue)
 	return a
@@ -330,6 +329,7 @@ func (a *App) installIcons(display *gdk.Display) {
 		"256x256/apps/" + appID + ".png":                appIconPNG,
 		"scalable/actions/sg-heart-symbolic.svg":        []byte(heartSVG),
 		"scalable/actions/sg-heart-filled-symbolic.svg": []byte(heartFilledSVG),
+		"scalable/actions/sg-devices-symbolic.svg":      []byte(devicesSVG),
 	}
 	for name, data := range files {
 		path := filepath.Join(dir, "hicolor", name)
@@ -347,6 +347,7 @@ func (a *App) installIcons(display *gdk.Display) {
 const (
 	heartSVG       = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="#2e3436" d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>`
 	heartFilledSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="#2e3436" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`
+	devicesSVG     = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" fill-rule="evenodd" d="M1 2h7.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zm.5 1.5v5H8v-5zM4 10h1.5v2.5H4zm-2 2.5h5.5V14H2zM11.5 3h3.5a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-3.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm.5 1.5v10h2.5v-10zm1.25 5.75a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm0-3.85a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2z"/></svg>`
 )
 
 // ---------------------------------------------------------------------------
@@ -378,6 +379,7 @@ func (a *App) onReady() {
 		}
 		return func() {
 			a.applyStatus(st)
+			a.refreshDevices()
 			if a.StartURI != "" {
 				a.play(a.StartURI, "")
 			}
@@ -465,100 +467,8 @@ func (a *App) connectWebAPI(clientID string) {
 	})
 }
 
-func (a *App) applyStatus(st *backend.Status) {
-	a.track = st.Track
-	a.setPlaying(!st.Paused && !st.Stopped)
-	if st.Track != nil {
-		a.clock.set(st.Track.Position)
-	}
-	a.volume, a.volumeMax = st.Volume, st.VolumeSteps
-	a.bar.setTrack(st.Track)
-	a.bar.setVolume(st.Volume, st.VolumeSteps)
-	a.bar.setShuffle(st.Shuffle)
-	a.bar.setRepeat(st.RepeatContext, st.RepeatTrack)
-}
-
-func (a *App) eventLoop() {
-	events, cancel := a.be.Events()
-	defer cancel()
-	for {
-		select {
-		case <-a.ctx.Done():
-			return
-		case ev, ok := <-events:
-			if !ok {
-				return
-			}
-			runOnMain(func() { a.handleEvent(ev) })
-		}
-	}
-}
-
-func (a *App) handleEvent(ev backend.Event) {
-	switch ev.Kind {
-	case backend.EvMetadata:
-		a.track = ev.Track
-		a.clock.set(ev.Track.Position)
-		a.bar.setTrack(ev.Track)
-		a.queuePanel.advanceTo(ev.Track.URI)
-		a.refreshList()
-	case backend.EvPlaying:
-		a.setPlaying(true)
-	case backend.EvPaused:
-		a.setPlaying(false)
-	case backend.EvNotPlaying:
-		a.clock.setRunning(false)
-	case backend.EvStopped:
-		a.setPlaying(false)
-		a.track = nil
-		a.bar.setTrack(nil)
-		a.refreshList()
-	case backend.EvSeek:
-		a.clock.set(int64(ev.Position))
-		a.bar.setPosition(int64(ev.Position), int64(ev.Duration))
-	case backend.EvVolume:
-		a.volume, a.volumeMax = ev.Volume, ev.VolumeMax
-		a.bar.setVolume(ev.Volume, ev.VolumeMax)
-	case backend.EvShuffle:
-		a.bar.setShuffle(ev.Flag)
-	case backend.EvRepeatContext:
-		a.bar.setRepeat(ev.Flag, a.bar.repeatTrack)
-	case backend.EvRepeatTrack:
-		a.bar.setRepeat(a.bar.repeatCtx, ev.Flag)
-	case backend.EvInactive:
-		// Another device took over, or Spotify idled this one while paused.
-		a.setPlaying(false)
-	}
-}
-
-func (a *App) setPlaying(on bool) {
-	a.clock.setRunning(on)
-	a.bar.setPlaying(on)
-}
-
-func (a *App) refreshList() {
-	if a.currentList != nil {
-		a.currentList.refresh()
-	}
-	a.queuePanel.refreshRows()
-}
-
-func (a *App) currentURI() string {
-	if a.track == nil {
-		return ""
-	}
-	return a.track.URI
-}
-
-func (a *App) tick() bool {
-	if a.clock.running && a.track != nil {
-		a.bar.setPosition(a.clock.position(), int64(a.track.Duration))
-	}
-	return a.ctx.Err() == nil
-}
-
 // ---------------------------------------------------------------------------
-// player commands (main thread → background)
+// background work and feedback
 
 func (a *App) do(name string, fn func(ctx context.Context) error) {
 	go func() {
@@ -613,118 +523,10 @@ func (a *App) savedFlag(ctx context.Context, uri string) bool {
 	return saved[uri]
 }
 
-// play starts contextURI at trackURI; if the context fails, the track alone.
-// Loading a context drops librespot's queue.
-func (a *App) play(contextURI, trackURI string) {
-	a.queuePanel.clear()
-	a.do("play", func(ctx context.Context) error {
-		if contextURI == "" {
-			return a.be.Play(ctx, trackURI, "")
-		}
-		if err := a.be.Play(ctx, contextURI, trackURI); err != nil {
-			a.log.Warn("context play failed, playing track alone", "context", contextURI, "error", err)
-			if trackURI == "" {
-				return err
-			}
-			return a.be.Play(ctx, trackURI, "")
-		}
-		return nil
-	})
-}
-
-// queue appends t to the play queue without touching what is playing.
-// librespot needs a loaded context to queue into, so with nothing loaded the
-// track is played instead.
-func (a *App) queue(t spotify.Track) {
-	if a.track == nil {
-		a.play("", t.URI)
-		return
-	}
-	a.do("queue", func(ctx context.Context) error {
-		if err := a.be.AddToQueue(ctx, t.URI); err != nil {
-			return err
-		}
-		runOnMain(func() {
-			a.queuePanel.add(t)
-			a.toast(fmt.Sprintf("Added “%s” to queue", t.Name))
-		})
-		return nil
-	})
-}
-
 func (a *App) toast(title string) {
 	t := adw.NewToast(title)
 	t.SetTimeout(2)
 	a.toasts.AddToast(t)
-}
-
-func (a *App) playShuffled(contextURI string, tracks []spotify.Track) {
-	a.queuePanel.clear()
-	start := tracks[rand.Intn(len(tracks))].URI
-	a.do("shuffle", func(ctx context.Context) error {
-		if err := a.be.SetShuffle(ctx, true); err != nil {
-			return err
-		}
-		return a.be.Play(ctx, contextURI, start)
-	})
-}
-
-func (a *App) playPause() {
-	if a.track == nil {
-		return
-	}
-	a.do("playpause", a.be.PlayPause)
-}
-
-func (a *App) next() { a.do("next", a.be.Next) }
-func (a *App) prev() { a.do("prev", a.be.Prev) }
-
-func (a *App) seek(ms int64) {
-	a.clock.set(ms)
-	a.do("seek", func(ctx context.Context) error { return a.be.Seek(ctx, ms) })
-}
-
-func (a *App) setVolumePercent(pct float64) {
-	v := int32(pct * float64(a.volumeMax) / 100)
-	a.do("volume", func(ctx context.Context) error { return a.be.SetVolume(ctx, v) })
-}
-
-func (a *App) toggleMute() {
-	if a.volume > 0 {
-		a.lastVol = a.volume
-		a.do("mute", func(ctx context.Context) error { return a.be.SetVolume(ctx, 0) })
-		return
-	}
-	v := a.lastVol
-	if v == 0 {
-		v = a.volumeMax / 2
-	}
-	a.do("unmute", func(ctx context.Context) error { return a.be.SetVolume(ctx, int32(v)) })
-}
-
-func (a *App) toggleShuffle() {
-	on := !a.bar.shuffle
-	a.do("shuffle", func(ctx context.Context) error { return a.be.SetShuffle(ctx, on) })
-}
-
-// cycleRepeat: off → context → track → off.
-func (a *App) cycleRepeat() {
-	ctxOn, trackOn := a.bar.repeatCtx, a.bar.repeatTrack
-	var nc, nt bool
-	switch {
-	case !ctxOn && !trackOn:
-		nc, nt = true, false
-	case ctxOn && !trackOn:
-		nc, nt = true, true
-	default:
-		nc, nt = false, false
-	}
-	a.do("repeat", func(ctx context.Context) error {
-		if err := a.be.SetRepeatContext(ctx, nc); err != nil {
-			return err
-		}
-		return a.be.SetRepeatTrack(ctx, nt)
-	})
 }
 
 // ---------------------------------------------------------------------------

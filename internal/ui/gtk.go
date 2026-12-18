@@ -88,6 +88,11 @@ var (
 			f(e.GetText())
 		}
 	}
+	widgetShown = func(w gtk.Widget) {
+		if f, ok := handler[func()](w.Ptr); ok {
+			f()
+		}
+	}
 	entryActivated = func(e gtk.Entry) {
 		if f, ok := handler[func(string)](e.Ptr); ok {
 			f(e.GetText())
@@ -164,6 +169,12 @@ func onChildActivated(fb *gtk.FlowBox, f func(idx int)) {
 func onUserChange(s *gtk.Scale, f func(v float64)) {
 	if register(&s.Widget, f) {
 		s.ConnectChangeValue(&rangeChanged)
+	}
+}
+
+func onShow(w *gtk.Widget, f func()) {
+	if register(w, f) {
+		w.ConnectShow(&widgetShown)
 	}
 }
 
@@ -328,6 +339,28 @@ func button(text, icon string, f func(), classes ...string) *gtk.Button {
 		onClicked(b, f)
 	}
 	return b
+}
+
+func addRow(lb *gtk.ListBox, child *gtk.Widget) *gtk.ListBoxRow {
+	row := gtk.NewListBoxRow()
+	row.SetChild(child)
+	child.Unref()
+	lb.Append(&row.Widget)
+	row.Unref()
+	return row
+}
+
+// popoverButton opens a popover holding child; the button owns the popover.
+func popoverButton(icon, tooltip string, child *gtk.Widget) (*gtk.MenuButton, *gtk.Popover) {
+	pop := gtk.NewPopover()
+	pop.SetChild(child)
+	child.Unref()
+	mb := gtk.NewMenuButton()
+	mb.SetIconName(icon)
+	mb.SetTooltipText(tooltip)
+	mb.SetPopover(pop)
+	pop.Unref()
+	return mb, pop
 }
 
 func scrolled(child *gtk.Widget) *gtk.ScrolledWindow {

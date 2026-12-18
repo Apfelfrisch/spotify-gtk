@@ -81,6 +81,7 @@ const (
 	EvShuffle       EventKind = "shuffle"
 	EvRepeatContext EventKind = "repeat_context"
 	EvRepeatTrack   EventKind = "repeat_track"
+	EvDevices       EventKind = "devices"
 )
 
 // Event is a typed player event.
@@ -93,6 +94,7 @@ type Event struct {
 	Volume    uint32 // volume
 	VolumeMax uint32 // volume
 	Flag      bool   // shuffle/repeat
+	Devices   *Devices
 }
 
 // Backend is the embedded librespot player.
@@ -319,6 +321,12 @@ func convertEvent(ev *daemon.ApiEvent) (Event, bool) {
 	case daemon.ApiEventTypeRepeatTrack:
 		d, _ := ev.Data.(daemon.ApiEventDataRepeatTrack)
 		return Event{Kind: EvRepeatTrack, Flag: d.Value}, true
+	case daemon.ApiEventTypeCluster:
+		d, ok := ev.Data.(*daemon.ApiConnectDevices)
+		if !ok {
+			return Event{}, false
+		}
+		return Event{Kind: EvDevices, Devices: convertDevices(d)}, true
 	}
 	return Event{}, false
 }
@@ -377,11 +385,6 @@ func (b *Backend) Pause(ctx context.Context) error {
 	return err
 }
 
-func (b *Backend) PlayPause(ctx context.Context) error {
-	_, err := b.call(ctx, daemon.ApiRequestTypePlayPause, nil)
-	return err
-}
-
 func (b *Backend) Next(ctx context.Context) error {
 	_, err := b.call(ctx, daemon.ApiRequestTypeNext, daemon.ApiNext{})
 	return err
@@ -404,9 +407,10 @@ func (b *Backend) Seek(ctx context.Context, ms int64) error {
 	return err
 }
 
-// SetVolume sets the volume in steps (0..VolumeSteps).
-func (b *Backend) SetVolume(ctx context.Context, v int32) error {
-	_, err := b.call(ctx, daemon.ApiRequestTypeSetVolume, daemon.ApiSetVolume{Volume: v})
+// SetVolume sets the volume, v in 0..1.
+func (b *Backend) SetVolume(ctx context.Context, v float64) error {
+	steps := int32(min(max(v, 0), 1) * float64(b.opts.VolumeSteps))
+	_, err := b.call(ctx, daemon.ApiRequestTypeSetVolume, daemon.ApiSetVolume{Volume: steps})
 	return err
 }
 

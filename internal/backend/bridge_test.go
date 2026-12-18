@@ -115,6 +115,25 @@ func TestConvertEvent(t *testing.T) {
 		t.Fatalf("bad volume %#v", vol)
 	}
 
+	cluster, ok := convertEvent(&daemon.ApiEvent{Type: daemon.ApiEventTypeCluster, Data: &daemon.ApiConnectDevices{
+		ActiveDeviceId: "b",
+		Devices: []daemon.ApiConnectDevice{
+			{Id: "a", Name: "Laptop", IsSelf: true, CanTransfer: true},
+			{Id: "b", Name: "Phone", IsActive: true, Volume: 65535, CanTransfer: true},
+			{Id: "c", Name: "Old", IsOffline: true},
+		},
+		ApiConnectNowPlaying: &daemon.ApiConnectNowPlaying{TrackUri: "spotify:track:1", TrackName: "Song", Playing: true},
+	}})
+	if !ok || cluster.Kind != EvDevices || len(cluster.Devices.List) != 2 {
+		t.Fatalf("bad cluster %#v", cluster)
+	}
+	if act := cluster.Devices.Active(); act == nil || act.Name != "Phone" || act.Volume != 1 {
+		t.Fatalf("bad active device %#v", act)
+	}
+	if np := cluster.Devices.NowPlaying; np == nil || np.Name != "Song" || !np.Playing {
+		t.Fatalf("bad now playing %#v", np)
+	}
+
 	if _, ok := convertEvent(&daemon.ApiEvent{Type: "bogus"}); ok {
 		t.Fatal("unknown event should be dropped")
 	}

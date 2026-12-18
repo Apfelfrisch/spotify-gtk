@@ -46,7 +46,7 @@ func newSidebar(a *App) *sidebar {
 	s.nav.AddCssClass("navigation-sidebar")
 	for _, e := range entries {
 		icon := gtk.NewImageFromIconName(e.icon)
-		s.navRows[e.key] = s.addRow(s.nav, &hbox(12, &icon.Widget, &label(e.text).Widget).Widget)
+		s.navRows[e.key] = addRow(s.nav, &hbox(12, &icon.Widget, &label(e.text).Widget).Widget)
 	}
 	onRowActivated(s.nav, func(i int) {
 		if i < len(entries) {
@@ -83,15 +83,6 @@ func newSidebar(a *App) *sidebar {
 	return s
 }
 
-func (s *sidebar) addRow(lb *gtk.ListBox, child *gtk.Widget) *gtk.ListBoxRow {
-	row := gtk.NewListBoxRow()
-	row.SetChild(child)
-	child.Unref()
-	lb.Append(&row.Widget)
-	row.Unref()
-	return row
-}
-
 func (s *sidebar) setUser(name string) { s.title.SetSubtitle(name) }
 
 func (s *sidebar) setPlaylists(pls []spotify.Playlist) {
@@ -101,7 +92,7 @@ func (s *sidebar) setPlaylists(pls []spotify.Playlist) {
 	for _, pl := range pls {
 		l := label(pl.Name)
 		l.SetTooltipText(pl.Name)
-		s.listRows[navPlaylist+pl.ID] = s.addRow(s.lists, &l.Widget)
+		s.listRows[navPlaylist+pl.ID] = addRow(s.lists, &l.Widget)
 	}
 }
 
