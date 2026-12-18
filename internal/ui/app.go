@@ -61,6 +61,9 @@ type App struct {
 	StartURI string
 
 	user *spotify.User
+	// latestLiked holds the most recently liked songs, for Liked Songs'
+	// cover on Home.
+	latestLiked []spotify.Track
 
 	// player state (main thread only)
 	track      *backend.Track
@@ -68,6 +71,7 @@ type App struct {
 	volume     float64 // percent, of the device that plays
 	lastVolume float64
 	remote     *backend.Device
+	contextURI string
 
 	bar   *playerBar
 	side  *sidebar
@@ -100,6 +104,7 @@ type histEntry struct {
 	nav       string
 	view      *gtk.Widget
 	list      *trackListView
+	refresh   func()
 	cleanup   []func()
 	transient bool
 	released  bool
@@ -217,7 +222,7 @@ func (a *App) build() {
 
 	a.backBtn = button("", "go-previous-symbolic", a.back)
 	a.backBtn.SetTooltipText("Back")
-	a.backBtn.SetSensitive(false)
+	a.backBtn.SetVisible(false)
 	a.viewTitle = adw.NewWindowTitle("", "")
 	a.searchEntry = gtk.NewSearchEntry()
 	a.searchEntry.SetPlaceholderText("Search")
@@ -392,16 +397,27 @@ func (a *App) onReady() {
 	})
 }
 
-// loadLibrary fetches the profile and playlists and opens Home.
+// loadLibrary fetches the profile, playlists and the number of liked songs
+// and opens Home.
 func (a *App) loadLibrary() {
 	a.clearHistory()
 	a.replaceView(&histEntry{title: "Home", nav: navHome, view: loadingView(), transient: true})
 	a.async(func() (func(), error) {
-		user, uerr := a.api.Me(a.ctx)
+		var (
+			user       *spotify.User
+			pls        []spotify.Playlist
+			liked      *spotify.Paging[spotify.SavedTrack]
+			uerr, perr error
+			lerr       error
+			wg         sync.WaitGroup
+		)
+		wg.Go(func() { user, uerr = a.api.Me(a.ctx) })
+		wg.Go(func() { pls, perr = a.api.MyPlaylists(a.ctx, 200) })
+		wg.Go(func() { liked, lerr = a.api.SavedTracks(a.ctx, 20, 0) })
+		wg.Wait()
 		if uerr != nil && errors.Is(uerr, webapi.ErrNotAuthorized) {
 			return a.showSetup, nil
 		}
-		pls, perr := a.api.MyPlaylists(a.ctx, 200)
 		return func() {
 			if uerr == nil {
 				a.user = user
@@ -413,6 +429,15 @@ func (a *App) loadLibrary() {
 				a.side.setPlaylists(pls)
 			} else {
 				a.log.Warn("playlists", "error", perr)
+			}
+			if lerr == nil {
+				a.side.setLikedCount(liked.Total)
+				a.latestLiked = make([]spotify.Track, 0, len(liked.Items))
+				for _, it := range liked.Items {
+					a.latestLiked = append(a.latestLiked, it.Track)
+				}
+			} else {
+				a.log.Warn("liked songs", "error", lerr)
 			}
 			a.showHome()
 		}, nil
@@ -497,7 +522,7 @@ func (a *App) setSaved(uri string, save bool, done ...func(ok bool)) {
 			for _, d := range done {
 				d(err == nil)
 			}
-			a.refreshList()
+			a.refreshViews()
 			a.bar.refreshLike()
 		})
 		return libraryError(err)
@@ -597,7 +622,9 @@ func (a *App) setView(e *histEntry) {
 	a.viewTitle.SetTitle(e.title)
 	a.contentPage.SetTitle(e.title)
 	a.content.SetChild(e.view)
-	a.backBtn.SetSensitive(len(a.history) > 0)
+	a.backBtn.SetVisible(len(a.history) > 0)
+	// The page may have been away while the player moved on.
+	a.refreshViews()
 }
 
 func (a *App) clearHistory() {
@@ -621,6 +648,7 @@ func (a *App) back() {
 type page struct {
 	view    *gtk.Widget
 	list    *trackListView
+	refresh func() // redraws the page for a change of player state
 	cleanup []func()
 }
 
@@ -642,58 +670,11 @@ func (a *App) showAsync(title, nav string, load func(ctx context.Context) (func(
 				p = build()
 			}
 			spinner := e.view
-			e.view, e.list, e.cleanup = p.view, p.list, p.cleanup
+			e.view, e.list, e.refresh, e.cleanup = p.view, p.list, p.refresh, p.cleanup
 			if a.current == e {
 				a.setView(e)
 			}
 			spinner.Unref()
-		}, nil
-	})
-}
-
-func (a *App) showHome() {
-	a.showAsync("Home", navHome, func(ctx context.Context) (func() page, error) {
-		recent, err := a.api.RecentlyPlayed(ctx, 50)
-		if err != nil {
-			a.log.Warn("recently played", "error", err)
-		}
-		pls, _ := a.api.MyPlaylists(ctx, 12)
-
-		greeting := "Welcome back"
-		if a.user != nil && a.user.DisplayName != "" {
-			greeting += ", " + a.user.DisplayName
-		}
-
-		seen := map[string]bool{}
-		var cards []cardData
-		for _, h := range recent {
-			t := h.Track
-			if seen[t.URI] || t.URI == "" {
-				continue
-			}
-			seen[t.URI] = true
-			cards = append(cards, cardData{
-				title: t.Name, artists: t.Artists,
-				img:   spotify.SmallestImage(t.Album.Images, 300),
-				onTap: func() { a.play(t.Album.URI, t.URI) },
-			})
-			if len(cards) >= 12 {
-				break
-			}
-		}
-
-		return func() page {
-			box := vbox(12, &label(greeting, "title-1").Widget)
-			box.AddCssClass("page")
-			if len(cards) > 0 {
-				appendTo(box, &label("Recently played", "title-3", "section-title").Widget)
-				appendTo(box, a.newCardFlow(cards))
-			}
-			if len(pls) > 0 {
-				appendTo(box, &label("Your playlists", "title-3", "section-title").Widget)
-				appendTo(box, a.newCardFlow(a.playlistCards(pls)))
-			}
-			return page{view: &scrolled(&box.Widget).Widget}
 		}, nil
 	})
 }
@@ -705,22 +686,30 @@ func (a *App) showSearch() {
 	a.show("Search", "", ref(a.search.root))
 }
 
+// likedURI is the user's Liked Songs as a player context.
+func (a *App) likedURI() string {
+	if a.user == nil {
+		return ""
+	}
+	return "spotify:user:" + a.user.ID + ":collection"
+}
+
 func (a *App) showLiked() {
 	a.showAsync("Liked Songs", navLiked, func(ctx context.Context) (func() page, error) {
 		tracks, err := a.api.AllSavedTracks(ctx, 1000)
 		if err != nil && len(tracks) == 0 {
 			return nil, err
 		}
-		contextURI := ""
+		contextURI := a.likedURI()
+		owner := ""
 		if a.user != nil {
-			contextURI = "spotify:user:" + a.user.ID + ":collection"
-		}
-		cover := ""
-		if len(tracks) > 0 {
-			cover = spotify.SmallestImage(tracks[0].Album.Images, 300)
+			owner = a.user.DisplayName
 		}
 		return func() page {
-			return a.newTrackPage(header{title: "Liked Songs", sub: escape("Your saved tracks"), cover: cover}, contextURI, tracks, true).page()
+			h := header{kind: "Playlist", title: "Liked Songs", sub: escape(owner), art: a.likedArt(tracks, 160), sortable: "Recently added"}
+			p := a.newTrackPage(h, contextURI, tracks, true)
+			p.list.allSaved()
+			return p.page()
 		}, nil
 	})
 }
@@ -764,6 +753,7 @@ func (a *App) showAlbum(al spotify.Album) {
 		saved := a.savedFlag(ctx, full.URI)
 		return func() page {
 			h := header{
+				kind:  "Album",
 				title: full.Name, sub: artistsMarkup("", full.Artists, year),
 				cover: spotify.SmallestImage(full.Images, 300),
 				extra: []*gtk.Widget{&a.newLikeButton(full.URI, saved).Widget},
@@ -866,19 +856,19 @@ func (a *App) artistPage(ar spotify.Artist, top []spotify.Track, topErr error, p
 // showArtistRadio opens the artist's radio station: their songs mixed with
 // suggestions from similar artists, and starts playing it.
 func (a *App) showArtistRadio(ar spotify.Artist) {
-	a.showContext(ar.Name+" Radio", station.ArtistRadioURI(ar.ID), ar,
+	a.showContext("Radio", ar.Name+" Radio", station.ArtistRadioURI(ar.ID), ar,
 		artistsMarkup("Songs by ", []spotify.Artist{ar}, " and similar artists"))
 }
 
 // playArtist opens the list of what "play artist" plays and starts it.
 func (a *App) playArtist(ar spotify.Artist) {
-	a.showContext(ar.Name, ar.URI, ar, artistsMarkup("Songs by ", []spotify.Artist{ar}, ""))
+	a.showContext("Artist", ar.Name, ar.URI, ar, artistsMarkup("Songs by ", []spotify.Artist{ar}, ""))
 }
 
 // showContext shows an endless list of a player context (station, artist)
 // resolved the way the player sees it, and starts playback from its first
 // track as soon as the list is up. Rows play the context from that track.
-func (a *App) showContext(title, uri string, ar spotify.Artist, sub string) {
+func (a *App) showContext(kind, title, uri string, ar spotify.Artist, sub string) {
 	a.showAsync(title, "", func(ctx context.Context) (func() page, error) {
 		pager := a.radio.Open(uri)
 		tracks, err := pager.Next(ctx, 30)
@@ -890,7 +880,7 @@ func (a *App) showContext(title, uri string, ar spotify.Artist, sub string) {
 			cover = spotify.SmallestImage(tracks[0].Album.Images, 300)
 		}
 		return func() page {
-			v := a.newTrackPage(header{title: title, sub: sub, cover: cover}, uri, tracks, true)
+			v := a.newTrackPage(header{kind: kind, title: title, sub: sub, cover: cover}, uri, tracks, true)
 			v.list.endless(func(ctx context.Context) ([]spotify.Track, error) { return pager.Next(ctx, 30) }, pager.Done)
 			if len(tracks) > 0 {
 				a.play(uri, tracks[0].URI)
@@ -911,7 +901,8 @@ func (a *App) showPlaylist(pl spotify.Playlist) {
 			sub += " · " + pl.Description
 		}
 		return func() page {
-			return a.newTrackPage(header{title: pl.Name, sub: escape(sub), cover: spotify.SmallestImage(pl.Images, 300)}, pl.URI, tracks, true).page()
+			h := header{kind: "Playlist", title: pl.Name, sub: escape(sub), cover: spotify.SmallestImage(pl.Images, 300), sortable: "Custom order"}
+			return a.newTrackPage(h, pl.URI, tracks, true).page()
 		}, nil
 	})
 }

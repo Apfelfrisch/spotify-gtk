@@ -68,13 +68,18 @@ func (a *App) applyLocalEvent(ev backend.Event) {
 	case backend.EvMetadata:
 		a.setTrack(ev.Track)
 		a.queuePanel.advanceTo(ev.Track.URI)
+	case backend.EvWillPlay:
+		a.setContext(ev.Context)
 	case backend.EvPlaying:
+		a.setContext(ev.Context)
 		a.setPlaying(true)
 	case backend.EvPaused:
+		a.setContext(ev.Context)
 		a.setPlaying(false)
 	case backend.EvNotPlaying:
 		a.clock.setRunning(false)
 	case backend.EvStopped:
+		a.setContext("")
 		a.setPlaying(false)
 		a.setTrack(nil)
 	case backend.EvSeek:
@@ -95,6 +100,7 @@ func (a *App) applyLocalEvent(ev backend.Event) {
 }
 
 func (a *App) applyStatus(st *backend.Status) {
+	a.setContext(st.Context)
 	a.showTrack(st.Track)
 	a.setPlaying(!st.Paused && !st.Stopped)
 	a.showVolume(percent(st.Volume, st.VolumeSteps))
@@ -137,14 +143,16 @@ func (a *App) setDevices(devs *backend.Devices) {
 		dev := *r
 		a.remote = &dev
 	}
-	a.bar.setRemote(a.remote != nil)
+	a.bar.updateSensitivity()
 	switch {
 	case a.remote != nil:
 		a.showVolume(a.remote.Volume * 100)
 		if np := devs.NowPlaying; np != nil {
+			a.setContext(np.Context)
 			a.showTrack(np.Track())
 			a.setPlaying(np.Playing)
 		} else {
+			a.setContext("")
 			a.showTrack(nil)
 			a.setPlaying(false)
 		}
@@ -172,12 +180,34 @@ func (a *App) setTrack(t *backend.Track) {
 		a.clock.set(t.Position)
 	}
 	a.bar.setTrack(t)
-	a.refreshList()
+	a.refreshViews()
 }
 
 func (a *App) setPlaying(on bool) {
 	a.clock.setRunning(on)
-	a.bar.setPlaying(on)
+	if on != a.bar.playing {
+		a.bar.setPlaying(on)
+		a.refreshViews()
+	}
+}
+
+// setContext records the album, playlist, ... that plays (by URI). Events
+// without one leave it as it is.
+func (a *App) setContext(uri string) {
+	if uri == a.contextURI {
+		return
+	}
+	a.contextURI = uri
+	a.refreshViews()
+}
+
+// playingContext is the URI of the context that is playing right now, ""
+// while paused or stopped.
+func (a *App) playingContext() string {
+	if !a.bar.playing {
+		return ""
+	}
+	return a.contextURI
 }
 
 func (a *App) showVolume(pct float64) {
@@ -193,11 +223,17 @@ func percent(v, max uint32) float64 {
 	return float64(v) * 100 / float64(max)
 }
 
-func (a *App) refreshList() {
+// refreshViews redraws what shows player or library state: the open page
+// and its track list, the queue and the sidebar.
+func (a *App) refreshViews() {
 	if a.currentList != nil {
 		a.currentList.refresh()
 	}
+	if a.current != nil && a.current.refresh != nil {
+		a.current.refresh()
+	}
 	a.queuePanel.refreshRows()
+	a.side.refreshPlaying()
 }
 
 func (a *App) currentURI() string {

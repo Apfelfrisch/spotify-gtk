@@ -88,6 +88,11 @@ var (
 			f(e.GetText())
 		}
 	}
+	searchChanged = func(e gtk.SearchEntry) {
+		if f, ok := handler[func(string)](e.Ptr); ok {
+			f(e.GetText())
+		}
+	}
 	widgetShown = func(w gtk.Widget) {
 		if f, ok := handler[func()](w.Ptr); ok {
 			f()
@@ -181,6 +186,13 @@ func onShow(w *gtk.Widget, f func()) {
 func onSearch(e *gtk.SearchEntry, f func(text string)) {
 	if register(&e.Widget, f) {
 		e.ConnectActivate(&searchActivated)
+	}
+}
+
+// onSearchChanged reports e's text as the user types (debounced by GTK).
+func onSearchChanged(e *gtk.SearchEntry, f func(text string)) {
+	if register(&e.Widget, f) {
+		e.ConnectSearchChanged(&searchChanged)
 	}
 }
 
@@ -325,16 +337,40 @@ func button(text, icon string, f func(), classes ...string) *gtk.Button {
 	case icon == "":
 		b = gtk.NewButtonWithLabel(text)
 	default:
-		b = gtk.NewButton()
-		bc := adw.NewButtonContent()
+		var bc *adw.ButtonContent
+		b, bc = contentButton()
 		bc.SetLabel(text)
 		bc.SetIconName(icon)
-		b.SetChild(&bc.Widget)
-		bc.Unref()
 	}
 	for _, c := range classes {
 		b.AddCssClass(c)
 	}
+	if f != nil {
+		onClicked(b, f)
+	}
+	return b
+}
+
+// contentButton is a button showing an icon and a label, which the caller
+// sets and may change later through the returned content.
+func contentButton(classes ...string) (*gtk.Button, *adw.ButtonContent) {
+	b := gtk.NewButton()
+	bc := adw.NewButtonContent()
+	b.SetChild(&bc.Widget)
+	bc.Unref()
+	for _, c := range classes {
+		b.AddCssClass(c)
+	}
+	return b, bc
+}
+
+// menuItem is a flat button with a left-aligned label, for popover menus.
+func menuItem(text string, f func()) *gtk.Button {
+	b := gtk.NewButton()
+	l := label(text)
+	b.SetChild(&l.Widget)
+	l.Unref()
+	b.AddCssClass("flat")
 	if f != nil {
 		onClicked(b, f)
 	}

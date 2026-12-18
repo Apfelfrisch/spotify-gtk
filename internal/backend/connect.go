@@ -26,6 +26,7 @@ type Device struct {
 // NowPlaying is what the active device reports playing.
 type NowPlaying struct {
 	URI      string
+	Context  string // URI of the album, playlist, ... that plays
 	Name     string
 	Artist   string
 	Playing  bool
@@ -88,6 +89,7 @@ func convertDevices(c *daemon.ApiConnectDevices) *Devices {
 	if np := c.ApiConnectNowPlaying; np != nil {
 		out.NowPlaying = &NowPlaying{
 			URI:      np.TrackUri,
+			Context:  np.ContextUri,
 			Name:     np.TrackName,
 			Artist:   np.ArtistName,
 			Playing:  np.Playing,

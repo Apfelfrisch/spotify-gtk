@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 
@@ -18,13 +20,23 @@ const (
 )
 
 type sidebar struct {
+	app       *App
 	page      *adw.NavigationPage
 	title     *adw.WindowTitle
 	nav       *gtk.ListBox
 	navRows   map[string]*gtk.ListBoxRow
 	lists     *gtk.ListBox
-	listRows  map[string]*gtk.ListBoxRow
+	listRows  map[string]playlistRow // by nav key
 	playlists []spotify.Playlist
+
+	likedCount *gtk.Label
+	likedNow   *gtk.Image
+}
+
+type playlistRow struct {
+	row *gtk.ListBoxRow
+	uri string
+	now *gtk.Image
 }
 
 type navEntry struct {
@@ -33,20 +45,28 @@ type navEntry struct {
 }
 
 func newSidebar(a *App) *sidebar {
-	s := &sidebar{navRows: map[string]*gtk.ListBoxRow{}, listRows: map[string]*gtk.ListBoxRow{}}
+	s := &sidebar{app: a, navRows: map[string]*gtk.ListBoxRow{}, listRows: map[string]playlistRow{}}
 
 	entries := []navEntry{
 		{navHome, "Home", "go-home-symbolic", a.showHome},
 		{navLiked, "Liked Songs", "sg-heart-symbolic", a.showLiked},
 		{navAlbums, "Albums", "media-optical-cd-audio-symbolic", a.showAlbums},
 		{navArtists, "Artists", "avatar-default-symbolic", a.showArtists},
-		{navSetup, "Web API Setup", "emblem-system-symbolic", a.showSetup},
 	}
 	s.nav = gtk.NewListBox()
 	s.nav.AddCssClass("navigation-sidebar")
 	for _, e := range entries {
 		icon := gtk.NewImageFromIconName(e.icon)
-		s.navRows[e.key] = addRow(s.nav, &hbox(12, &icon.Widget, &label(e.text).Widget).Widget)
+		text := label(e.text)
+		text.SetHexpand(true)
+		row := hbox(12, &icon.Widget, &text.Widget)
+		if e.key == navLiked {
+			s.likedCount = label("", "dim-label", "caption", "numeric")
+			s.likedNow = nowPlayingIcon()
+			appendTo(row, &s.likedCount.Widget)
+			appendTo(row, &s.likedNow.Widget)
+		}
+		s.navRows[e.key] = addRow(s.nav, &row.Widget)
 	}
 	onRowActivated(s.nav, func(i int) {
 		if i < len(entries) {
@@ -56,6 +76,7 @@ func newSidebar(a *App) *sidebar {
 
 	s.lists = gtk.NewListBox()
 	s.lists.AddCssClass("navigation-sidebar")
+	s.lists.AddCssClass("sidebar-playlists")
 	onRowActivated(s.lists, func(i int) {
 		if i < len(s.playlists) {
 			a.showPlaylist(s.playlists[i])
@@ -69,7 +90,7 @@ func newSidebar(a *App) *sidebar {
 	header := adw.NewHeaderBar()
 	header.SetTitleWidget(&s.title.Widget)
 	s.title.Unref()
-	menu := a.newStyleMenu()
+	menu := a.newMainMenu()
 	header.PackEnd(&menu.Widget)
 	menu.Unref()
 	tv := adw.NewToolbarView()
@@ -83,16 +104,49 @@ func newSidebar(a *App) *sidebar {
 	return s
 }
 
-func (s *sidebar) setUser(name string) { s.title.SetSubtitle(name) }
+// nowPlayingIcon marks the sidebar entry whose context plays.
+func nowPlayingIcon() *gtk.Image {
+	img := gtk.NewImageFromIconName("audio-volume-high-symbolic")
+	img.AddCssClass("accent")
+	img.SetTooltipText("Playing")
+	img.SetVisible(false)
+	return img
+}
+
+func (s *sidebar) setUser(name string) {
+	s.title.SetSubtitle(name)
+	s.refreshPlaying()
+}
+
+func (s *sidebar) setLikedCount(n int) {
+	s.likedCount.SetText(fmt.Sprint(n))
+	s.likedCount.SetTooltipText(fmt.Sprintf("%d songs", n))
+}
 
 func (s *sidebar) setPlaylists(pls []spotify.Playlist) {
 	s.playlists = pls
 	s.lists.RemoveAll()
-	s.listRows = map[string]*gtk.ListBoxRow{}
+	s.listRows = map[string]playlistRow{}
 	for _, pl := range pls {
-		l := label(pl.Name)
-		l.SetTooltipText(pl.Name)
-		s.listRows[navPlaylist+pl.ID] = addRow(s.lists, &l.Widget)
+		art := newCover(s.app.tex, 32)
+		// Spotify's smallest playlist picture is 60px.
+		art.setURL(spotify.SmallestImage(pl.Images, 60))
+		name := label(pl.Name)
+		name.SetTooltipText(pl.Name)
+		name.SetHexpand(true)
+		now := nowPlayingIcon()
+		box := hbox(10, art.widget(), &name.Widget, &now.Widget)
+		s.listRows[navPlaylist+pl.ID] = playlistRow{row: addRow(s.lists, &box.Widget), uri: pl.URI, now: now}
+	}
+	s.refreshPlaying()
+}
+
+// refreshPlaying marks the entry whose context plays.
+func (s *sidebar) refreshPlaying() {
+	playing := s.app.playingContext()
+	s.likedNow.SetVisible(playing != "" && playing == s.app.likedURI())
+	for _, r := range s.listRows {
+		r.now.SetVisible(r.uri == playing)
 	}
 }
 
@@ -104,8 +158,8 @@ func (s *sidebar) setActive(key string) {
 		return
 	}
 	s.nav.UnselectAll()
-	if row, ok := s.listRows[key]; ok {
-		s.lists.SelectRow(row)
+	if r, ok := s.listRows[key]; ok {
+		s.lists.SelectRow(r.row)
 	} else {
 		s.lists.UnselectAll()
 	}

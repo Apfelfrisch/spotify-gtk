@@ -134,12 +134,17 @@ func compact[T any](in []T, keep func(T) bool) []T {
 	return out
 }
 
-// SavedTracks returns one page of liked songs.
+// SavedTracks returns one page of liked songs and notes them as saved.
 func (c *Client) SavedTracks(ctx context.Context, limit, offset int) (*Paging[SavedTrack], error) {
 	var p Paging[SavedTrack]
 	if err := c.get(ctx, "v1/me/tracks", paging(limit, offset), &p); err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	for _, it := range p.Items {
+		c.saved[it.Track.URI] = true
+	}
+	c.mu.Unlock()
 	return &p, nil
 }
 
@@ -153,12 +158,9 @@ func (c *Client) AllSavedTracks(ctx context.Context, max int) ([]Track, error) {
 			if err != nil {
 				return out, err
 			}
-			c.mu.Lock()
 			for _, it := range p.Items {
 				out = append(out, it.Track)
-				c.saved[it.Track.URI] = true
 			}
-			c.mu.Unlock()
 			if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
 				break
 			}

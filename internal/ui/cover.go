@@ -13,6 +13,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 
 	"github.com/nils/spotify/internal/images"
+	"github.com/nils/spotify/internal/spotify"
 )
 
 // textures turns cover URLs into GPU textures scaled for one display size.
@@ -117,20 +118,28 @@ type cover struct {
 }
 
 func newCover(tex *textures, size int) *cover {
-	c := &cover{frame: adw.NewBin(), img: gtk.NewImage(), tex: tex, size: size}
+	c := &cover{img: gtk.NewImage(), tex: tex, size: size}
 	c.img.SetSizeRequest(int32(size), int32(size))
 	c.placeholder()
-	// The frame clips the image to its rounded corners.
-	c.frame.SetChild(&c.img.Widget)
-	c.img.Unref()
-	c.frame.SetHalign(gtk.AlignStartValue)
-	c.frame.SetValign(gtk.AlignCenterValue)
-	c.frame.SetOverflow(gtk.OverflowHiddenValue)
-	c.frame.AddCssClass("cover")
-	if size < 64 {
-		c.frame.AddCssClass("small")
-	}
+	c.frame = coverFrame(&c.img.Widget, size)
 	return c
+}
+
+// coverFrame holds child in a square of size pixels, clipped to the rounded
+// corners covers have. It takes over the caller's reference to child.
+func coverFrame(child *gtk.Widget, size int) *adw.Bin {
+	frame := adw.NewBin()
+	frame.SetChild(child)
+	child.Unref()
+	frame.SetSizeRequest(int32(size), int32(size))
+	frame.SetHalign(gtk.AlignStartValue)
+	frame.SetValign(gtk.AlignCenterValue)
+	frame.SetOverflow(gtk.OverflowHiddenValue)
+	frame.AddCssClass("cover")
+	if size < 64 {
+		frame.AddCssClass("small")
+	}
+	return frame
 }
 
 func (c *cover) widget() *gtk.Widget { return &c.frame.Widget }
@@ -160,6 +169,80 @@ func (c *cover) setURL(url string) {
 		}
 		c.img.Unref()
 	})
+}
+
+// iconTile stands in for a cover where there is no picture, such as Liked
+// Songs: a symbolic icon on the accent colour.
+func iconTile(icon string, size int) *gtk.Widget {
+	img := gtk.NewImageFromIconName(icon)
+	img.SetPixelSize(int32(size * 3 / 8))
+	frame := coverFrame(&img.Widget, size)
+	frame.AddCssClass("icon-tile")
+	return &frame.Widget
+}
+
+// mosaic shows four covers in a 2×2 square of size pixels with badge, a
+// symbolic icon on the accent colour, in its corner.
+func mosaic(tex *textures, urls [4]string, size int, badge string) *gtk.Widget {
+	grid := gtk.NewGrid()
+	for i, url := range urls {
+		c := newCover(tex, size/2)
+		c.setURL(url)
+		grid.Attach(c.widget(), int32(i%2), int32(i/2), 1, 1)
+		c.widget().Unref()
+	}
+	px := max(20, size*9/40)
+	icon := gtk.NewImageFromIconName(badge)
+	icon.SetPixelSize(int32(px / 2))
+	dot := adw.NewBin()
+	dot.SetChild(&icon.Widget)
+	icon.Unref()
+	dot.SetSizeRequest(int32(px), int32(px))
+	dot.SetHalign(gtk.AlignEndValue)
+	dot.SetValign(gtk.AlignEndValue)
+	dot.SetMarginEnd(int32(px / 4))
+	dot.SetMarginBottom(int32(px / 4))
+	dot.AddCssClass("cover-badge")
+
+	overlay := gtk.NewOverlay()
+	overlay.SetChild(&grid.Widget)
+	grid.Unref()
+	overlay.AddOverlay(&dot.Widget)
+	dot.Unref()
+
+	frame := coverFrame(&overlay.Widget, size)
+	frame.AddCssClass("mosaic")
+	return &frame.Widget
+}
+
+// mosaicCovers picks the covers, px pixels or more, of the first four
+// albums among tracks; ok is false when there are fewer than four.
+func mosaicCovers(tracks []spotify.Track, px int) (urls [4]string, ok bool) {
+	n := 0
+	seen := map[string]bool{}
+	for _, t := range tracks {
+		url := spotify.SmallestImage(t.Album.Images, px)
+		if url == "" || seen[url] {
+			continue
+		}
+		seen[url] = true
+		urls[n] = url
+		if n++; n == len(urls) {
+			return urls, true
+		}
+	}
+	return urls, false
+}
+
+// likedArt is Liked Songs' cover: its latest albums with a heart, or the
+// heart alone while there are too few of them.
+func (a *App) likedArt(tracks []spotify.Track, size int) *gtk.Widget {
+	const heart = "sg-heart-filled-symbolic"
+	// Each tile is half the size, drawn at twice the pixels.
+	if urls, ok := mosaicCovers(tracks, size); ok {
+		return mosaic(a.tex, urls, size, heart)
+	}
+	return iconTile(heart, size)
 }
 
 // avatar is a round artist picture with initials until the image loads.

@@ -6,6 +6,76 @@
   padding: 24px 24px 18px 24px;
 }
 
+.hero-title {
+  font-size: 26pt;
+  font-weight: 800;
+}
+
+.page-actions {
+  padding: 0 24px 6px 24px;
+}
+
+.track-columns {
+  margin: 6px 12px 0 12px;
+  padding: 0 6px 8px 6px;
+  border-bottom: 1px solid alpha(currentColor, 0.1);
+}
+
+.track-column {
+  font-size: 0.8em;
+  font-weight: bold;
+  opacity: 0.55;
+}
+
+.section-title .show-all {
+  font-size: 0.9em;
+  font-weight: bold;
+  opacity: 0.7;
+}
+
+.quick-tiles {
+  margin-top: 6px;
+}
+
+.quick-tiles > flowboxchild {
+  padding: 0;
+  border-radius: 8px;
+}
+
+.quick-tile {
+  background-color: alpha(currentColor, 0.08);
+  border-radius: 8px;
+  padding-right: 12px;
+}
+
+.quick-tiles > flowboxchild:hover .quick-tile {
+  background-color: alpha(currentColor, 0.13);
+}
+
+.quick-tile .cover {
+  border-radius: 0;
+}
+
+.mosaic .cover {
+  border-radius: 0;
+}
+
+.cover-badge {
+  border-radius: 9999px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  box-shadow: 0 1px 4px alpha(black, 0.45);
+}
+
+.cover.icon-tile {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.main-menu {
+  margin: 6px;
+}
+
 .page-switcher {
   margin: 0 18px 6px 18px;
 }
@@ -73,6 +143,10 @@ flowboxchild {
   opacity: 1;
 }
 
+.track-list.all-saved > row:not(:hover) .like.saved {
+  opacity: 0;
+}
+
 .like.saved,
 .toggled {
   color: @accent_color;
@@ -85,6 +159,17 @@ flowboxchild {
 .play-button {
   min-width: 40px;
   min-height: 40px;
+}
+
+.player-bar scale:disabled slider {
+  opacity: 0;
+}
+
+.player-bar button.circular.toggled {
+  background-image: radial-gradient(circle, @accent_color 2px, transparent 2.5px);
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+  background-position: 50% 94%;
 }
 
 .artist-links link {

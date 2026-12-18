@@ -21,7 +21,9 @@ type playerBar struct {
 	like   *gtk.Button
 
 	shuffleBtn *gtk.Button
+	prevBtn    *gtk.Button
 	playBtn    *gtk.Button
+	nextBtn    *gtk.Button
 	repeatBtn  *gtk.Button
 
 	elapsed   *gtk.Label
@@ -73,11 +75,11 @@ func newPlayerBar(a *App) *playerBar {
 	b.playBtn.SetTooltipText("Play")
 	b.repeatBtn = button("", "media-playlist-repeat-symbolic", a.cycleRepeat, "flat", "circular")
 	b.repeatBtn.SetTooltipText("Repeat")
-	prev := button("", "media-skip-backward-symbolic", a.prev, "flat", "circular")
-	prev.SetTooltipText("Previous")
-	next := button("", "media-skip-forward-symbolic", a.next, "flat", "circular")
-	next.SetTooltipText("Next")
-	controls := hbox(8, &b.shuffleBtn.Widget, &prev.Widget, &b.playBtn.Widget, &next.Widget, &b.repeatBtn.Widget)
+	b.prevBtn = button("", "media-skip-backward-symbolic", a.prev, "flat", "circular")
+	b.prevBtn.SetTooltipText("Previous")
+	b.nextBtn = button("", "media-skip-forward-symbolic", a.next, "flat", "circular")
+	b.nextBtn.SetTooltipText("Next")
+	controls := hbox(8, &b.shuffleBtn.Widget, &b.prevBtn.Widget, &b.playBtn.Widget, &b.nextBtn.Widget, &b.repeatBtn.Widget)
 	controls.SetHalign(gtk.AlignCenterValue)
 
 	b.elapsed = label("0:00", "dim-label", "caption", "numeric")
@@ -104,7 +106,7 @@ func newPlayerBar(a *App) *playerBar {
 	b.volIcon = button("", "audio-volume-high-symbolic", a.toggleMute, "flat", "circular")
 	b.volIcon.SetTooltipText("Mute")
 	b.volume = newVolumeScale(a)
-	b.volume.SetSizeRequest(120, -1)
+	b.volume.SetSizeRequest(160, -1)
 	b.volume.SetValue(100)
 	b.queueBtn = gtk.NewToggleButton()
 	b.queueBtn.SetIconName("view-list-bullet-symbolic")
@@ -125,16 +127,21 @@ func newPlayerBar(a *App) *playerBar {
 	cb.AddCssClass("player-bar")
 	root := vbox(0, &cb.Widget, &b.devices.strip.Widget)
 	b.root = &root.Widget
+	b.setTrack(nil)
 	return b
 }
 
 func (b *playerBar) setTrack(t *backend.Track) {
+	b.updateSensitivity()
 	if t == nil {
 		b.title.SetText("Nothing playing")
-		b.artist.setText("")
+		b.title.SetTooltipText("")
+		b.artist.setText("Pick a song, album or playlist")
 		b.cover.setURL("")
 		b.like.SetVisible(false)
-		b.setPosition(0, 0)
+		b.progress.SetValue(0)
+		b.elapsed.SetText("–:––")
+		b.total.SetText("–:––")
 		return
 	}
 	b.title.SetText(t.Name)
@@ -199,7 +206,7 @@ func (b *playerBar) setPlaying(playing bool) {
 }
 
 func (b *playerBar) setPosition(pos, dur int64) {
-	if b.dragging {
+	if b.dragging || b.app.track == nil {
 		return
 	}
 	if dur <= 0 {
@@ -251,11 +258,16 @@ func setToggled(w *gtk.Widget, on bool) {
 	}
 }
 
-// setRemote switches the bar to driving another device, which takes no
-// shuffle or repeat commands.
-func (b *playerBar) setRemote(on bool) {
-	b.shuffleBtn.SetSensitive(!on)
-	b.repeatBtn.SetSensitive(!on)
+// updateSensitivity greys out what cannot act: everything while nothing is
+// loaded, shuffle and repeat while another device plays (it takes no such
+// commands).
+func (b *playerBar) updateSensitivity() {
+	loaded := b.app.track != nil
+	for _, w := range []*gtk.Widget{&b.prevBtn.Widget, &b.playBtn.Widget, &b.nextBtn.Widget, &b.progress.Widget} {
+		w.SetSensitive(loaded)
+	}
+	b.shuffleBtn.SetSensitive(loaded && b.app.remote == nil)
+	b.repeatBtn.SetSensitive(loaded && b.app.remote == nil)
 }
 
 func (b *playerBar) setShuffle(on bool) {

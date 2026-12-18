@@ -61,6 +61,7 @@ type Status struct {
 	RepeatContext bool
 	RepeatTrack   bool
 	Track         *Track
+	Context       string // URI of the album, playlist, ... that plays; "" for none
 }
 
 // EventKind identifies a player event.
@@ -89,6 +90,7 @@ type Event struct {
 	Kind      EventKind
 	Track     *Track // metadata
 	URI       string // playing/paused/seek/...
+	Context   string // playing/paused/will_play/not_playing: the context's URI
 	Position  int    // seek
 	Duration  int    // seek
 	Volume    uint32 // volume
@@ -259,6 +261,13 @@ func (b *Backend) Events() (<-chan Event, func()) {
 	return out, cancel
 }
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func convertTrack(t *daemon.ApiTrack) *Track {
 	if t == nil {
 		return nil
@@ -294,16 +303,16 @@ func convertEvent(ev *daemon.ApiEvent) (Event, bool) {
 		return Event{Kind: EvMetadata, Track: convertTrack(&t)}, true
 	case daemon.ApiEventTypeWillPlay:
 		d, _ := ev.Data.(daemon.ApiEventDataWillPlay)
-		return Event{Kind: EvWillPlay, URI: d.Uri}, true
+		return Event{Kind: EvWillPlay, URI: d.Uri, Context: d.ContextUri}, true
 	case daemon.ApiEventTypePlaying:
 		d, _ := ev.Data.(daemon.ApiEventDataPlaying)
-		return Event{Kind: EvPlaying, URI: d.Uri}, true
+		return Event{Kind: EvPlaying, URI: d.Uri, Context: d.ContextUri}, true
 	case daemon.ApiEventTypeNotPlaying:
 		d, _ := ev.Data.(daemon.ApiEventDataNotPlaying)
-		return Event{Kind: EvNotPlaying, URI: d.Uri}, true
+		return Event{Kind: EvNotPlaying, URI: d.Uri, Context: d.ContextUri}, true
 	case daemon.ApiEventTypePaused:
 		d, _ := ev.Data.(daemon.ApiEventDataPaused)
-		return Event{Kind: EvPaused, URI: d.Uri}, true
+		return Event{Kind: EvPaused, URI: d.Uri, Context: d.ContextUri}, true
 	case daemon.ApiEventTypeStopped:
 		return Event{Kind: EvStopped}, true
 	case daemon.ApiEventTypeSeek:
@@ -365,6 +374,7 @@ func (b *Backend) Status(ctx context.Context) (*Status, error) {
 		RepeatContext: st.RepeatContext,
 		RepeatTrack:   st.RepeatTrack,
 		Track:         convertTrack(st.Track),
+		Context:       deref(st.ContextUri),
 	}, nil
 }
 

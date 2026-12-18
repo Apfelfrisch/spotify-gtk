@@ -37,8 +37,8 @@ func (a *App) setColorScheme(key string) {
 	}
 }
 
-// newStyleMenu is a header bar menu to pick System, Light or Dark style.
-func (a *App) newStyleMenu() *gtk.MenuButton {
+// newStyleSection picks System, Light or Dark style.
+func (a *App) newStyleSection() *gtk.Box {
 	row := hbox(0)
 	row.AddCssClass("linked")
 	var first *gtk.ToggleButton
@@ -54,14 +54,7 @@ func (a *App) newStyleMenu() *gtk.MenuButton {
 		onActivated(b, func() { a.setColorScheme(c.key) })
 		appendTo(row, &b.Widget)
 	}
-	box := vbox(8, &label("Style", "heading").Widget, &row.Widget)
-	box.SetMarginTop(6)
-	box.SetMarginBottom(6)
-	box.SetMarginStart(6)
-	box.SetMarginEnd(6)
-
-	mb, _ := popoverButton("open-menu-symbolic", "Main Menu", &box.Widget)
-	return mb
+	return vbox(8, &label("Style", "heading").Widget, &row.Widget)
 }
 
 func knownScheme(key string) bool {
