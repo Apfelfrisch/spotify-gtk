@@ -131,6 +131,7 @@ func filterEntry(v *trackListView, title string) *gtk.SearchEntry {
 	e.SetPlaceholderText("Filter " + title)
 	e.SetValign(gtk.AlignCenterValue)
 	onSearchChanged(e, v.setQuery)
+	v.filter = e
 	return e
 }
 

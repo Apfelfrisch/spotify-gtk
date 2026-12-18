@@ -16,14 +16,15 @@ import (
 	"github.com/nils/spotify/internal/spotify"
 )
 
-// textures turns cover URLs into GPU textures scaled for one display size.
-// Decoded images are cached by images.Cache; the textures made from them are
-// kept here as well, since list rows re-request them on every scroll.
+// textures turns cover URLs into GPU textures scaled for one display size,
+// and keeps the most recent, since list rows re-request them on every
+// scroll. Requests for a texture that is being made wait for it.
 type textures struct {
-	imgs  *images.Cache
-	max   int
-	items map[texKey]*list.Element
-	order *list.List
+	imgs    *images.Cache
+	max     int
+	items   map[texKey]*list.Element
+	order   *list.List
+	pending map[texKey][]func(*gdk.MemoryTexture)
 }
 
 type texKey struct {
@@ -37,7 +38,7 @@ type texEntry struct {
 }
 
 func newTextures(imgs *images.Cache, max int) *textures {
-	return &textures{imgs: imgs, max: max, items: map[texKey]*list.Element{}, order: list.New()}
+	return &textures{imgs: imgs, max: max, items: map[texKey]*list.Element{}, order: list.New(), pending: map[texKey][]func(*gdk.MemoryTexture){}}
 }
 
 func (t *textures) cached(k texKey) *gdk.MemoryTexture {
@@ -67,25 +68,32 @@ func (t *textures) load(url string, px int, done func(*gdk.MemoryTexture)) {
 		done(tex)
 		return
 	}
+	if waiting, ok := t.pending[k]; ok {
+		t.pending[k] = append(waiting, done)
+		return
+	}
+	t.pending[k] = []func(*gdk.MemoryTexture){done}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		im, err := t.imgs.Get(ctx, url)
-		if err != nil {
-			runOnMain(func() { done(nil) })
-			return
+		var rgba *image.RGBA
+		if im, err := t.imgs.Get(ctx, url); err == nil {
+			rgba = scaled(im, px)
 		}
-		rgba := scaled(im, px)
 		runOnMain(func() {
-			tex := t.cached(k)
-			if tex == nil {
+			var tex *gdk.MemoryTexture
+			if rgba != nil {
 				b := rgba.Bounds()
 				bytes := glib.NewBytes(rgba.Pix, uint(len(rgba.Pix)))
 				tex = gdk.NewMemoryTexture(int32(b.Dx()), int32(b.Dy()), gdk.MemoryR8g8b8a8PremultipliedValue, bytes, uint(rgba.Stride))
 				bytes.Unref()
 				t.store(k, tex)
 			}
-			done(tex)
+			waiting := t.pending[k]
+			delete(t.pending, k)
+			for _, done := range waiting {
+				done(tex)
+			}
 		})
 	}()
 }

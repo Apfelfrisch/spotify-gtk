@@ -33,6 +33,7 @@ type Config struct {
 	StatePath string `json:"-"`
 	CacheDir  string `json:"-"`
 	ImageDir  string `json:"-"`
+	APIDir    string `json:"-"`
 	TokenPath string `json:"-"`
 	Path      string `json:"-"`
 }
@@ -69,6 +70,7 @@ func Load() (Config, error) {
 	cfg.StatePath = filepath.Join(cfg.Dir, "state.json")
 	cfg.CacheDir = filepath.Join(cacheRoot, "spotify-go") // go-librespot appends "audio"
 	cfg.ImageDir = filepath.Join(cacheRoot, "spotify-go", "images")
+	cfg.APIDir = filepath.Join(cacheRoot, "spotify-go", "api")
 
 	cfg.TokenPath = filepath.Join(cfg.Dir, "webapi-token.json")
 	path := filepath.Join(cfg.Dir, "config.json")

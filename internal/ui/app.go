@@ -19,8 +19,10 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gio"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 
+	"github.com/nils/spotify/internal/apicache"
 	"github.com/nils/spotify/internal/backend"
 	"github.com/nils/spotify/internal/config"
+	"github.com/nils/spotify/internal/diskcache"
 	"github.com/nils/spotify/internal/images"
 	"github.com/nils/spotify/internal/spotify"
 	"github.com/nils/spotify/internal/station"
@@ -48,9 +50,12 @@ type App struct {
 	radio *station.Client
 	api   *spotify.Client
 	web   *webapi.Client
+	cache *apicache.Cache
 	cfg   *config.Config
 	tex   *textures
 	log   *slog.Logger
+
+	apiStore *diskcache.Store
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -101,27 +106,26 @@ type App struct {
 // view, dropped by release when the page is discarded. A transient page is
 // discarded rather than kept in the history when another page opens.
 type histEntry struct {
-	title     string
-	nav       string
-	view      *gtk.Widget
-	list      *trackListView
-	refresh   func()
-	cleanup   []func()
+	title string
+	nav   string
+	page
 	transient bool
 	released  bool
+	cancel    context.CancelFunc // ends the page's loads, if set
 }
 
 func (e *histEntry) release() {
-	for _, f := range e.cleanup {
-		f()
+	if e.cancel != nil {
+		e.cancel()
 	}
-	e.view.Unref()
+	e.page.release()
 	e.released = true
 }
 
-// New prepares the UI. Call SetBackend and SetConfig before Run.
-func New(log *slog.Logger, imgCache *images.Cache) *App {
-	a := &App{log: log, tex: newTextures(imgCache, 400), AutoOpenBrowser: true, clock: playClock{now: time.Now}}
+// New prepares the UI; Web API responses are cached in apiStore. Call
+// SetBackend and SetConfig before Run.
+func New(log *slog.Logger, imgCache *images.Cache, apiStore *diskcache.Store) *App {
+	a := &App{log: log, tex: newTextures(imgCache, 400), apiStore: apiStore, AutoOpenBrowser: true, clock: playClock{now: time.Now}}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.adw = adw.NewApplication(appID, gio.GApplicationNonUniqueValue)
 	return a
@@ -142,7 +146,8 @@ func (a *App) SetConfig(cfg *config.Config) {
 func (a *App) buildWebAPI(clientID string) {
 	auth := webapi.NewAuth(clientID, a.cfg.WebAPIPort, a.cfg.TokenPath)
 	a.web = webapi.NewClient(auth)
-	a.api = spotify.New(a.web)
+	a.cache = apicache.New(a.web, a.apiStore, a.log)
+	a.api = spotify.New(a.cache)
 }
 
 func (a *App) webAPIReady() bool {
@@ -403,11 +408,12 @@ func (a *App) onReady() {
 }
 
 // loadLibrary fetches the profile, playlists and the number of liked songs
-// and opens Home.
+// for the sidebar and opens Home.
 func (a *App) loadLibrary() {
 	a.clearHistory()
-	a.replaceView(&histEntry{title: "Home", nav: navHome, view: loadingView(), transient: true})
-	a.async(func() (func(), error) {
+	loading := &histEntry{title: "Home", nav: navHome, page: page{view: loadingView()}, transient: true}
+	a.replaceView(loading)
+	a.asyncCached(a.ctx, func(ctx context.Context) (func(), error) {
 		var (
 			user       *spotify.User
 			pls        []spotify.Playlist
@@ -416,12 +422,14 @@ func (a *App) loadLibrary() {
 			lerr       error
 			wg         sync.WaitGroup
 		)
-		wg.Go(func() { user, uerr = a.api.Me(a.ctx) })
-		wg.Go(func() { pls, perr = a.api.MyPlaylists(a.ctx, 200) })
-		wg.Go(func() { liked, lerr = a.api.SavedTracks(a.ctx, 20, 0) })
+		wg.Go(func() { user, uerr = a.api.Me(ctx) })
+		wg.Go(func() { pls, perr = a.api.MyPlaylists(ctx, 200) })
+		wg.Go(func() { liked, lerr = a.api.SavedTracks(ctx, 20, 0) })
 		wg.Wait()
-		if uerr != nil && errors.Is(uerr, webapi.ErrNotAuthorized) {
-			return a.showSetup, nil
+		for _, err := range []error{uerr, perr, lerr} {
+			if errors.Is(err, webapi.ErrNotAuthorized) {
+				return nil, err
+			}
 		}
 		return func() {
 			if uerr == nil {
@@ -444,9 +452,11 @@ func (a *App) loadLibrary() {
 			} else {
 				a.log.Warn("liked songs", "error", lerr)
 			}
-			a.showHome()
+			if a.current == loading {
+				a.showHome()
+			}
 		}, nil
-	})
+	}, a.showLoadError)
 }
 
 func (a *App) showSetup() {
@@ -457,7 +467,7 @@ func (a *App) showSetup() {
 			a.setup.setStatus("Connect again to grant spotify-go new permissions: "+strings.Join(m, ", ")+".", false)
 		}
 	}
-	a.replaceView(&histEntry{title: "Web API Setup", nav: navSetup, view: ref(a.setup.root)})
+	a.replaceView(&histEntry{title: "Web API Setup", nav: navSetup, page: page{view: ref(a.setup.root)}})
 }
 
 // connectWebAPI saves the client id and runs the OAuth flow.
@@ -486,6 +496,12 @@ func (a *App) connectWebAPI(clientID string) {
 				}
 			})
 		})
+		if err == nil {
+			// Another account may have logged in.
+			if cerr := a.cache.Clear(); cerr != nil {
+				a.log.Warn("clear api cache", "error", cerr)
+			}
+		}
 		return func() {
 			a.setup.busy(false)
 			if err != nil {
@@ -567,22 +583,58 @@ func (a *App) toast(title string) {
 func (a *App) async(work func() (func(), error)) {
 	go func() {
 		apply, err := work()
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-			a.log.Error("load", "error", err)
-			if errors.Is(err, webapi.ErrNotAuthorized) {
-				runOnMain(a.showSetup)
-				return
-			}
-			runOnMain(func() { a.showError(err) })
-			return
-		}
-		if apply != nil {
-			runOnMain(apply)
-		}
+		runOnMain(func() { a.settle(apply, err, a.showLoadError) })
 	}()
+}
+
+// asyncCached is async for loads through the Web API cache, which run until
+// ctx ends. work runs on whatever is cached, however old, so its result
+// shows at once; its failures go to failed. If any of that was out of date,
+// work runs again on fresh data, and that result is applied as well when
+// the data changed; if it fails, what is shown stays.
+func (a *App) asyncCached(ctx context.Context, work func(ctx context.Context) (func(), error), failed func(error)) {
+	go func() {
+		stale, cached := apicache.Track(apicache.AllowStale(ctx))
+		apply, err := work(stale)
+		runOnMain(func() {
+			a.settle(apply, err, failed)
+			if err == nil && cached.Stale() {
+				go a.revalidate(ctx, work, cached)
+			}
+		})
+	}()
+}
+
+func (a *App) revalidate(ctx context.Context, work func(ctx context.Context) (func(), error), cached *apicache.Report) {
+	fresh, report := apicache.Track(ctx)
+	apply, err := work(fresh)
+	if err == nil && !report.Differs(cached) {
+		return
+	}
+	runOnMain(func() {
+		a.settle(apply, err, func(err error) { a.log.Warn("refresh", "error", err) })
+	})
+}
+
+// settle applies a background load's result on the main thread. Failures go
+// to failed, except cancellations, which are dropped, and a rejected login,
+// which opens the Web API setup.
+func (a *App) settle(apply func(), err error, failed func(error)) {
+	switch {
+	case errors.Is(err, context.Canceled):
+	case errors.Is(err, webapi.ErrNotAuthorized):
+		a.log.Warn("web api login rejected", "error", err)
+		a.showSetup()
+	case err != nil:
+		failed(err)
+	case apply != nil:
+		apply()
+	}
+}
+
+func (a *App) showLoadError(err error) {
+	a.log.Error("load", "error", err)
+	a.showError(err)
 }
 
 // ref adds a reference for a histEntry to own, for views that live on
@@ -603,7 +655,7 @@ func (a *App) show(title, nav string, v *gtk.Widget) *histEntry {
 			a.history = a.history[1:]
 		}
 	}
-	e := &histEntry{title: title, nav: nav, view: v}
+	e := &histEntry{title: title, nav: nav, page: page{view: v}}
 	a.setView(e)
 	return e
 }
@@ -657,31 +709,48 @@ type page struct {
 	cleanup []func()
 }
 
+func (p page) release() {
+	for _, f := range p.cleanup {
+		f()
+	}
+	p.view.Unref()
+}
+
 // showAsync displays a spinner, then swaps in the built page. load runs in
-// the background; the func it returns builds widgets on the main thread. The
-// page is filled in even if the user has moved on, so going back shows it.
+// the background, first on cached data (see asyncCached); the func it
+// returns builds widgets on the main thread. The page is filled in even if
+// the user has moved on, so going back shows it; its loads end when it is
+// dropped from the history.
 func (a *App) showAsync(title, nav string, load func(ctx context.Context) (func() page, error)) {
 	e := a.show(title, nav, loadingView())
-	a.async(func() (func(), error) {
-		build, err := load(a.ctx)
-		return func() {
-			if e.released {
-				return
-			}
-			p := page{}
-			if err != nil {
-				p.view = messageView("Failed: " + err.Error())
-			} else {
-				p = build()
-			}
-			spinner := e.view
-			e.view, e.list, e.refresh, e.cleanup = p.view, p.list, p.refresh, p.cleanup
-			if a.current == e {
-				a.setView(e)
-			}
-			spinner.Unref()
-		}, nil
+	ctx, cancel := context.WithCancel(a.ctx)
+	e.cancel = cancel
+	a.asyncCached(ctx, func(ctx context.Context) (func(), error) {
+		build, err := load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return func() { a.fill(e, build) }, nil
+	}, func(err error) {
+		a.fill(e, func() page { return page{view: messageView("Failed: " + err.Error())} })
 	})
+}
+
+// fill puts the page build makes in place of e's, which the new page's
+// track list takes the user's filter and sort over from.
+func (a *App) fill(e *histEntry, build func() page) {
+	if e.released {
+		return
+	}
+	old, p := e.page, build()
+	if old.list != nil && p.list != nil {
+		p.list.adopt(old.list)
+	}
+	e.page = p
+	if a.current == e {
+		a.setView(e)
+	}
+	old.release()
 }
 
 func (a *App) showSearch() {

@@ -157,7 +157,7 @@ func TestImagePickers(t *testing.T) {
 	}
 }
 
-func TestArtistAlbumsRemembersPageSizeAndCaches(t *testing.T) {
+func TestArtistAlbumsRemembersPageSize(t *testing.T) {
 	d := &fakeDoer{resp: func(_, path string, q url.Values) (any, error) {
 		if q.Get("limit") != "10" {
 			return nil, errors.New("400 Invalid limit")
@@ -179,10 +179,6 @@ func TestArtistAlbumsRemembersPageSizeAndCaches(t *testing.T) {
 	}
 	if len(d.calls) != 4 {
 		t.Fatalf("expected one more call, got %v", d.calls)
-	}
-	// The first artist is served from the cache.
-	if _, err := c.ArtistAlbums(context.Background(), ar); err != nil || len(d.calls) != 4 {
-		t.Fatalf("expected cached result, got %v calls, err %v", d.calls, err)
 	}
 }
 
@@ -216,11 +212,6 @@ func TestArtistAlbumsFallsBackToSearch(t *testing.T) {
 	}
 	if len(albums) != 2 || albums[0].ID != "new" || albums[1].ID != "old" {
 		t.Fatalf("got %+v", albums)
-	}
-	// Cached: no further requests, and no error the second time.
-	n := len(d.calls)
-	if _, err := c.ArtistAlbums(context.Background(), Artist{ID: "x", Name: "X"}); err != nil || len(d.calls) != n {
-		t.Fatalf("expected cached result, got err %v, calls %v", err, d.calls)
 	}
 }
 
@@ -269,64 +260,6 @@ func TestArtistTopTracksCachedPerArtist(t *testing.T) {
 	}
 	if c.ArtistTopTracks(Artist{ID: "y"}) == p {
 		t.Fatal("different artist must get its own pager")
-	}
-}
-
-func TestLibraryListsCachedUntilSetSaved(t *testing.T) {
-	d := &fakeDoer{resp: func(method, path string, q url.Values) (any, error) {
-		switch path {
-		case "v1/me/albums":
-			return Paging[SavedAlbum]{Items: []SavedAlbum{{Album: Album{ID: "a1"}}}}, nil
-		case "v1/me/library":
-			return nil, nil
-		}
-		return nil, errors.New("unexpected path " + path)
-	}}
-	c := New(d)
-	ctx := context.Background()
-	first, err := c.SavedAlbums(ctx, 500)
-	if err != nil || len(first) != 1 {
-		t.Fatalf("got %v, %v", first, err)
-	}
-	first[0].ID = "mutated"
-	again, _ := c.SavedAlbums(ctx, 500)
-	if len(d.calls) != 1 || again[0].ID != "a1" {
-		t.Fatalf("expected cached copy, calls %v, got %+v", d.calls, again)
-	}
-	// Following an artist leaves the albums cache alone.
-	if err := c.SetSaved(ctx, "spotify:artist:x", true); err != nil {
-		t.Fatal(err)
-	}
-	c.SavedAlbums(ctx, 500)
-	if len(d.calls) != 2 {
-		t.Fatalf("albums should still be cached, calls %v", d.calls)
-	}
-	// Saving an album invalidates it.
-	if err := c.SetSaved(ctx, "spotify:album:y", true); err != nil {
-		t.Fatal(err)
-	}
-	c.SavedAlbums(ctx, 500)
-	if len(d.calls) != 4 {
-		t.Fatalf("expected a refetch after saving an album, calls %v", d.calls)
-	}
-}
-
-func TestListCacheSkipsPartialResults(t *testing.T) {
-	fail := true
-	d := &fakeDoer{resp: func(method, path string, q url.Values) (any, error) {
-		if fail {
-			return nil, errors.New("boom")
-		}
-		return Paging[Playlist]{Items: []Playlist{{ID: "p1"}}}, nil
-	}}
-	c := New(d)
-	if _, err := c.MyPlaylists(context.Background(), 200); err == nil {
-		t.Fatal("expected error")
-	}
-	fail = false
-	pls, err := c.MyPlaylists(context.Background(), 200)
-	if err != nil || len(pls) != 1 {
-		t.Fatalf("expected a fresh fetch after the failure, got %v, %v", pls, err)
 	}
 }
 

@@ -138,6 +138,9 @@ func (s *sidebar) setPlaylists(pls []spotify.Playlist) {
 		box := hbox(10, art.widget(), &name.Widget, &now.Widget)
 		s.listRows[navPlaylist+pl.ID] = playlistRow{row: addRow(s.lists, &box.Widget), uri: pl.URI, now: now}
 	}
+	if c := s.app.current; c != nil {
+		s.setActive(c.nav)
+	}
 	s.refreshPlaying()
 }
 

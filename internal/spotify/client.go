@@ -16,51 +16,19 @@ type Doer interface {
 	WebAPI(ctx context.Context, method, path string, query url.Values) (json.RawMessage, error)
 }
 
-// Client wraps a Doer with typed endpoints.
+// Client wraps a Doer with typed endpoints. Response caching is the Doer's
+// business; the client keeps only what it assembles itself.
 type Client struct {
 	d Doer
 
-	mu           sync.Mutex
-	lists        map[string]any        // session cache of list results, see memoList
-	artistAlbums map[string][]Album    // by artist id, see ArtistAlbums
-	topTracks    map[string]*TopTracks // by artist id, see ArtistTopTracks
-	saved        map[string]bool       // library membership by uri, see Saved
-	albumPage    int                   // index into albumPageSizes accepted last time
+	mu        sync.Mutex
+	topTracks map[string]*TopTracks // by artist id, see ArtistTopTracks
+	saved     map[string]bool       // library membership by uri, see Saved
+	albumPage int                   // index into albumPageSizes accepted last time
 }
 
 func New(d Doer) *Client {
-	return &Client{d: d, lists: map[string]any{}, artistAlbums: map[string][]Album{}, topTracks: map[string]*TopTracks{}, saved: map[string]bool{}}
-}
-
-// memoList serves the list under key from the session cache, filling it
-// with fill on a miss. Only complete results (no error) are cached; callers
-// get their own copy. Library edits invalidate related keys, see SetSaved.
-func memoList[T any](c *Client, key string, fill func() ([]T, error)) ([]T, error) {
-	c.mu.Lock()
-	v, ok := c.lists[key]
-	c.mu.Unlock()
-	if ok {
-		return append([]T(nil), v.([]T)...), nil
-	}
-	out, err := fill()
-	if err != nil {
-		return out, err
-	}
-	c.mu.Lock()
-	c.lists[key] = out
-	c.mu.Unlock()
-	return append([]T(nil), out...), nil
-}
-
-// forget drops every cached list whose key starts with prefix.
-func (c *Client) forget(prefix string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k := range c.lists {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.lists, k)
-		}
-	}
+	return &Client{d: d, topTracks: map[string]*TopTracks{}, saved: map[string]bool{}}
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
@@ -149,63 +117,52 @@ func (c *Client) SavedTracks(ctx context.Context, limit, offset int) (*Paging[Sa
 }
 
 // AllSavedTracks pages through liked songs up to max items (0 = all).
-// Cached for the session.
 func (c *Client) AllSavedTracks(ctx context.Context, max int) ([]Track, error) {
-	return memoList(c, "liked:"+strconv.Itoa(max), func() ([]Track, error) {
-		var out []Track
-		for offset := 0; ; offset += 50 {
-			p, err := c.SavedTracks(ctx, 50, offset)
-			if err != nil {
-				return out, err
-			}
-			for _, it := range p.Items {
-				out = append(out, it.Track)
-			}
-			if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
-				break
-			}
+	var out []Track
+	for offset := 0; ; offset += 50 {
+		p, err := c.SavedTracks(ctx, 50, offset)
+		if err != nil {
+			return out, err
 		}
-		return out, nil
-	})
+		for _, it := range p.Items {
+			out = append(out, it.Track)
+		}
+		if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
+			return out, nil
+		}
+	}
 }
 
-// SavedAlbums pages through the user's saved albums. Cached for the session.
+// SavedAlbums pages through the user's saved albums.
 func (c *Client) SavedAlbums(ctx context.Context, max int) ([]Album, error) {
-	return memoList(c, "albums:"+strconv.Itoa(max), func() ([]Album, error) {
-		var out []Album
-		for offset := 0; ; offset += 50 {
-			var p Paging[SavedAlbum]
-			if err := c.get(ctx, "v1/me/albums", paging(50, offset), &p); err != nil {
-				return out, err
-			}
-			for _, it := range p.Items {
-				out = append(out, it.Album)
-			}
-			if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
-				break
-			}
+	var out []Album
+	for offset := 0; ; offset += 50 {
+		var p Paging[SavedAlbum]
+		if err := c.get(ctx, "v1/me/albums", paging(50, offset), &p); err != nil {
+			return out, err
 		}
-		return out, nil
-	})
+		for _, it := range p.Items {
+			out = append(out, it.Album)
+		}
+		if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
+			return out, nil
+		}
+	}
 }
 
-// MyPlaylists returns the user's playlists (owned and followed). Cached
-// for the session.
+// MyPlaylists returns the user's playlists (owned and followed).
 func (c *Client) MyPlaylists(ctx context.Context, max int) ([]Playlist, error) {
-	return memoList(c, "playlists:"+strconv.Itoa(max), func() ([]Playlist, error) {
-		var out []Playlist
-		for offset := 0; ; offset += 50 {
-			var p Paging[Playlist]
-			if err := c.get(ctx, "v1/me/playlists", paging(50, offset), &p); err != nil {
-				return out, err
-			}
-			out = append(out, compact(p.Items, func(p Playlist) bool { return p.ID != "" })...)
-			if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
-				break
-			}
+	var out []Playlist
+	for offset := 0; ; offset += 50 {
+		var p Paging[Playlist]
+		if err := c.get(ctx, "v1/me/playlists", paging(50, offset), &p); err != nil {
+			return out, err
 		}
-		return out, nil
-	})
+		out = append(out, compact(p.Items, func(p Playlist) bool { return p.ID != "" })...)
+		if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
+			return out, nil
+		}
+	}
 }
 
 // Playlist fetches playlist metadata.
@@ -221,28 +178,25 @@ func (c *Client) Playlist(ctx context.Context, id string) (*Playlist, error) {
 
 // PlaylistTracks pages through a playlist's items. Since February 2026 the
 // endpoint is /items and track details are only returned for playlists the
-// user owns or collaborates on. Cached for the session.
+// user owns or collaborates on.
 func (c *Client) PlaylistTracks(ctx context.Context, id string, max int) ([]Track, error) {
-	return memoList(c, "playlist:"+id+":"+strconv.Itoa(max), func() ([]Track, error) {
-		var out []Track
-		for offset := 0; ; offset += 50 {
-			var p Paging[PlaylistItem]
-			q := paging(50, offset)
-			q.Set("fields", "next,items(is_local,item(id,uri,name,duration_ms,explicit,track_number,disc_number,artists(id,uri,name),album(id,uri,name,images)),track(id,uri,name,duration_ms,explicit,track_number,disc_number,artists(id,uri,name),album(id,uri,name,images)))")
-			if err := c.get(ctx, "v1/playlists/"+id+"/items", q, &p); err != nil {
-				return out, err
-			}
-			for _, it := range p.Items {
-				if t := it.Entry(); t != nil && !it.IsLocal && t.URI != "" {
-					out = append(out, *t)
-				}
-			}
-			if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
-				break
+	var out []Track
+	for offset := 0; ; offset += 50 {
+		var p Paging[PlaylistItem]
+		q := paging(50, offset)
+		q.Set("fields", "next,items(is_local,item(id,uri,name,duration_ms,explicit,track_number,disc_number,artists(id,uri,name),album(id,uri,name,images)),track(id,uri,name,duration_ms,explicit,track_number,disc_number,artists(id,uri,name),album(id,uri,name,images)))")
+		if err := c.get(ctx, "v1/playlists/"+id+"/items", q, &p); err != nil {
+			return out, err
+		}
+		for _, it := range p.Items {
+			if t := it.Entry(); t != nil && !it.IsLocal && t.URI != "" {
+				out = append(out, *t)
 			}
 		}
-		return out, nil
-	})
+		if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
+			return out, nil
+		}
+	}
 }
 
 // Album fetches album metadata.
@@ -412,18 +366,11 @@ var albumPageSizes = []int{50, 20, 10}
 
 // ArtistAlbums lists an artist's albums and singles.
 //
-// The albums endpoint has a small daily quota in development mode, so results
-// are cached for the client's lifetime. When the endpoint fails before
-// returning anything (typically 429 QUOTA_EXCEEDED), an album search for the
-// artist stands in; the albums are returned together with the endpoint's
-// error so callers can log the degradation.
+// When the endpoint fails before returning anything (typically 429
+// QUOTA_EXCEEDED, as it has a small daily quota in development mode), an
+// album search for the artist stands in; the albums are returned together
+// with the endpoint's error so callers can log the degradation.
 func (c *Client) ArtistAlbums(ctx context.Context, ar Artist) ([]Album, error) {
-	c.mu.Lock()
-	cached, ok := c.artistAlbums[ar.ID]
-	c.mu.Unlock()
-	if ok {
-		return cached, nil
-	}
 	out, err := c.artistAlbumsPaged(ctx, ar.ID)
 	if err != nil && len(out) == 0 {
 		fallback, ferr := c.searchArtistAlbums(ctx, ar)
@@ -433,13 +380,7 @@ func (c *Client) ArtistAlbums(ctx context.Context, ar Artist) ([]Album, error) {
 		out = fallback
 		err = fmt.Errorf("%w; showing album search results instead", err)
 	}
-	out = dedupeAlbums(out)
-	if len(out) > 0 {
-		c.mu.Lock()
-		c.artistAlbums[ar.ID] = out
-		c.mu.Unlock()
-	}
-	return out, err
+	return dedupeAlbums(out), err
 }
 
 // dedupeAlbums drops regional editions: Spotify lists the same release under
@@ -529,38 +470,34 @@ func (c *Client) searchArtistAlbums(ctx context.Context, ar Artist) ([]Album, er
 }
 
 // FollowedArtists lists artists the user follows (cursor paged).
-// Cached for the session.
 func (c *Client) FollowedArtists(ctx context.Context) ([]Artist, error) {
-	return memoList(c, "artists", func() ([]Artist, error) {
-		var out []Artist
-		after := ""
-		for {
-			q := url.Values{}
-			q.Set("type", "artist")
-			q.Set("limit", "50")
-			if after != "" {
-				q.Set("after", after)
-			}
-			var res struct {
-				Artists struct {
-					Items   []Artist `json:"items"`
-					Next    string   `json:"next"`
-					Cursors struct {
-						After string `json:"after"`
-					} `json:"cursors"`
-				} `json:"artists"`
-			}
-			if err := c.get(ctx, "v1/me/following", q, &res); err != nil {
-				return out, err
-			}
-			out = append(out, res.Artists.Items...)
-			if res.Artists.Next == "" || res.Artists.Cursors.After == "" || len(res.Artists.Items) == 0 {
-				break
-			}
-			after = res.Artists.Cursors.After
+	var out []Artist
+	after := ""
+	for {
+		q := url.Values{}
+		q.Set("type", "artist")
+		q.Set("limit", "50")
+		if after != "" {
+			q.Set("after", after)
 		}
-		return out, nil
-	})
+		var res struct {
+			Artists struct {
+				Items   []Artist `json:"items"`
+				Next    string   `json:"next"`
+				Cursors struct {
+					After string `json:"after"`
+				} `json:"cursors"`
+			} `json:"artists"`
+		}
+		if err := c.get(ctx, "v1/me/following", q, &res); err != nil {
+			return out, err
+		}
+		out = append(out, res.Artists.Items...)
+		if res.Artists.Next == "" || res.Artists.Cursors.After == "" || len(res.Artists.Items) == 0 {
+			return out, nil
+		}
+		after = res.Artists.Cursors.After
+	}
 }
 
 // RecentlyPlayed returns the play history (newest first).
@@ -638,14 +575,5 @@ func (c *Client) SetSaved(ctx context.Context, uri string, save bool) error {
 	c.mu.Lock()
 	c.saved[uri] = save
 	c.mu.Unlock()
-	// The library changed: the affected cached list is stale.
-	switch {
-	case strings.HasPrefix(uri, "spotify:track:"):
-		c.forget("liked:")
-	case strings.HasPrefix(uri, "spotify:album:"):
-		c.forget("albums:")
-	case strings.HasPrefix(uri, "spotify:artist:"):
-		c.forget("artists")
-	}
 	return nil
 }

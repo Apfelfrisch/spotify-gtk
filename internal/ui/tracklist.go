@@ -110,6 +110,7 @@ type trackListView struct {
 	all    []spotify.Track
 	tracks []spotify.Track
 	query  string
+	filter *gtk.SearchEntry // that sets query, if any
 	sort   trackSort
 	// sortChanged are run whenever sort changes.
 	sortChanged []func()
@@ -415,6 +416,15 @@ func (v *trackListView) setSort(s trackSort) {
 func (v *trackListView) onSortChanged(f func()) {
 	v.sortChanged = append(v.sortChanged, f)
 	f()
+}
+
+// adopt takes over the filter and sort the user set on old, which v
+// replaces.
+func (v *trackListView) adopt(old *trackListView) {
+	v.setSort(old.sort)
+	if v.filter != nil && old.filter != nil {
+		v.filter.SetText(old.filter.GetText())
+	}
 }
 
 // reordered reports whether the shown tracks differ from all.

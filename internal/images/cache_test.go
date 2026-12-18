@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/nils/spotify/internal/diskcache"
 )
 
 func pngBytes(t *testing.T) []byte {
@@ -23,7 +25,7 @@ func pngBytes(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestGetCachesInMemoryAndOnDisk(t *testing.T) {
+func TestGetCachesOnDisk(t *testing.T) {
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
@@ -32,7 +34,7 @@ func TestGetCachesInMemoryAndOnDisk(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	c := New(dir, 10)
+	c := New(diskcache.New(dir, 1<<20))
 	ctx := context.Background()
 
 	im, err := c.Get(ctx, srv.URL+"/a.png")
@@ -50,7 +52,7 @@ func TestGetCachesInMemoryAndOnDisk(t *testing.T) {
 	}
 
 	// New cache instance with same dir: served from disk, no download.
-	c2 := New(dir, 10)
+	c2 := New(diskcache.New(dir, 1<<20))
 	if _, err := c2.Get(ctx, srv.URL+"/a.png"); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +69,7 @@ func TestConcurrentGetSharesDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New("", 10)
+	c := New(diskcache.New("", 0))
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -84,25 +86,12 @@ func TestConcurrentGetSharesDownload(t *testing.T) {
 	}
 }
 
-func TestLRUEviction(t *testing.T) {
-	c := New("", 2)
-	for _, k := range []string{"a", "b", "c"} {
-		c.store(k, image.NewRGBA(image.Rect(0, 0, 1, 1)))
-	}
-	if _, ok := c.lookup("a"); ok {
-		t.Fatal("a should be evicted")
-	}
-	if _, ok := c.lookup("c"); !ok {
-		t.Fatal("c should be present")
-	}
-}
-
 func TestBadStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 	}))
 	defer srv.Close()
-	if _, err := New("", 2).Get(context.Background(), srv.URL+"/nope"); err == nil {
+	if _, err := New(diskcache.New("", 0)).Get(context.Background(), srv.URL+"/nope"); err == nil {
 		t.Fatal("expected error")
 	}
 }

@@ -10,8 +10,14 @@ import (
 
 	"github.com/nils/spotify/internal/backend"
 	"github.com/nils/spotify/internal/config"
+	"github.com/nils/spotify/internal/diskcache"
 	"github.com/nils/spotify/internal/images"
 	"github.com/nils/spotify/internal/ui"
+)
+
+const (
+	imageCacheSize = 300 << 20
+	apiCacheSize   = 100 << 20
 )
 
 func main() {
@@ -50,8 +56,11 @@ func main() {
 		return
 	}
 
-	imgCache := images.New(cfg.ImageDir, 120)
-	app := ui.New(logger, imgCache)
+	imageStore := diskcache.New(cfg.ImageDir, imageCacheSize)
+	apiStore := diskcache.New(cfg.APIDir, apiCacheSize)
+	go imageStore.Prune()
+	go apiStore.Prune()
+	app := ui.New(logger, images.New(imageStore), apiStore)
 	app.AutoOpenBrowser = !*noBrowser
 
 	be, err := backend.New(backend.Options{
