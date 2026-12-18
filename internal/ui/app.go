@@ -783,7 +783,7 @@ func (a *App) showLiked() {
 			owner = a.user.DisplayName
 		}
 		return func() page {
-			h := header{kind: "Playlist", title: "Liked Songs", sub: escape(owner), art: a.likedArt(tracks, 160), sortable: "Recently added"}
+			h := header{kind: "Playlist", title: "Liked Songs", sub: escape(owner), art: a.likedArt(tracks, 160), sortable: true}
 			p := a.newTrackPage(h, contextURI, tracks, true)
 			p.list.allSaved()
 			return p.page()
@@ -980,7 +980,7 @@ func (a *App) showPlaylist(pl spotify.Playlist) {
 		owned := pl.OwnedBy(a.userID())
 		followed := !owned && a.savedFlag(ctx, pl.URI)
 		return func() page {
-			h := header{kind: "Playlist", title: pl.Name, sub: escape(sub), cover: spotify.SmallestImage(pl.Images, 300), sortable: "Custom order"}
+			h := header{kind: "Playlist", title: pl.Name, sub: escape(sub), cover: spotify.SmallestImage(pl.Images, 300), sortable: true}
 			if !owned {
 				h.extra = []*gtk.Widget{&a.newFollowButton(pl, followed).Widget}
 			}

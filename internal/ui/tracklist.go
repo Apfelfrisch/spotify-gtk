@@ -24,15 +24,6 @@ const (
 	orderDuration
 )
 
-// orderNames are the orders' menu labels; orderSource's is the caller's.
-var orderNames = [...]string{
-	orderSource:   "",
-	orderTitle:    "Title",
-	orderArtist:   "Artist",
-	orderAlbum:    "Album",
-	orderDuration: "Duration",
-}
-
 // trackSort is a list's order and whether it is reversed.
 type trackSort struct {
 	order trackOrder
