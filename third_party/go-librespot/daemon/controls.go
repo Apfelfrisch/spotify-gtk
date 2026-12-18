@@ -1152,59 +1152,52 @@ func (p *AppPlayer) setOptions(repeatingContext *bool, repeatingTrack *bool, shu
 }
 
 func (p *AppPlayer) addToQueue(track *connectpb.ContextTrack) {
-	if p.state.tracks == nil {
-		p.app.log.Warnf("cannot add to queue without a context")
-		return
-	}
-
-	if track.Uid == "" {
+	if track.Uid == "" && p.state.tracks != nil {
 		// The uid always seems unset, so we have to set one manually.
 		p.state.queueID++
 		track.Uid = fmt.Sprintf("q%d", p.state.queueID)
 	}
 
-	p.listJob("add to queue", classMutate, nil,
-		func(_ context.Context, list *tracks.List) error {
-			list.AddToQueue(track)
-			return nil
-		},
-		func(p *AppPlayer, snap *tracks.Snapshot, err error) {
-			if err != nil {
-				p.app.log.WithError(err).Warn("failed adding to queue")
-				return
-			}
+	p.mutateQueue("add to queue", nil, func(list *tracks.List) error {
+		list.AddToQueue(track)
+		return nil
+	})
+}
 
-			p.publishUpcoming(snap)
-
-			// The queued track plays next: a stream prefetched under the old
-			// plan must not be switched or faded into.
-			p.invalidateUpcoming()
-			p.schedulePrefetchNext()
-			p.updateState()
-		})
+func (p *AppPlayer) removeFromQueue(track *connectpb.ContextTrack) {
+	p.mutateQueue("remove from queue", nil, func(list *tracks.List) error {
+		if !list.RemoveFromQueue(track) {
+			return fmt.Errorf("%s is not queued", track.Uri)
+		}
+		return nil
+	})
 }
 
 func (p *AppPlayer) setQueue(prev []*connectpb.ContextTrack, next []*connectpb.ContextTrack) {
+	p.mutateQueue("set queue", next, func(list *tracks.List) error {
+		list.SetQueue(prev, next)
+		return nil
+	})
+}
+
+// mutateQueue changes the queue on the loader lane, then publishes it. The
+// track up next may have changed: a stream prefetched under the old plan
+// must not be switched or faded into.
+func (p *AppPlayer) mutateQueue(name string, nextHint []*connectpb.ContextTrack, mutate func(*tracks.List) error) {
 	if p.state.tracks == nil {
-		p.app.log.Warnf("cannot set queue without a context")
+		p.app.log.Warnf("cannot %s without a context", name)
 		return
 	}
 
-	p.listJob("set queue", classMutate, next,
-		func(_ context.Context, list *tracks.List) error {
-			list.SetQueue(prev, next)
-			return nil
-		},
+	p.listJob(name, classMutate, nextHint,
+		func(_ context.Context, list *tracks.List) error { return mutate(list) },
 		func(p *AppPlayer, snap *tracks.Snapshot, err error) {
 			if err != nil {
-				p.app.log.WithError(err).Warn("failed setting queue")
+				p.app.log.WithError(err).Warnf("failed to %s", name)
 				return
 			}
 
 			p.publishUpcoming(snap)
-
-			// The upcoming track may have changed: a stream prefetched under
-			// the old plan must not be switched or faded into.
 			p.invalidateUpcoming()
 			p.schedulePrefetchNext()
 			p.updateState()

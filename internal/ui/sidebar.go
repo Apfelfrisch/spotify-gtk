@@ -20,14 +20,13 @@ const (
 )
 
 type sidebar struct {
-	app       *App
-	page      *adw.NavigationPage
-	title     *adw.WindowTitle
-	nav       *gtk.ListBox
-	navRows   map[string]*gtk.ListBoxRow
-	lists     *gtk.ListBox
-	listRows  map[string]playlistRow // by nav key
-	playlists []spotify.Playlist
+	app      *App
+	page     *adw.NavigationPage
+	title    *adw.WindowTitle
+	nav      *gtk.ListBox
+	navRows  map[string]*gtk.ListBoxRow
+	lists    *gtk.ListBox
+	listRows map[string]playlistRow // by nav key
 
 	likedCount *gtk.Label
 	likedNow   *gtk.Image
@@ -78,8 +77,8 @@ func newSidebar(a *App) *sidebar {
 	s.lists.AddCssClass("navigation-sidebar")
 	s.lists.AddCssClass("sidebar-playlists")
 	onRowActivated(s.lists, func(i int) {
-		if i < len(s.playlists) {
-			a.showPlaylist(s.playlists[i])
+		if i < len(a.playlists) {
+			a.showPlaylist(a.playlists[i])
 		}
 	})
 
@@ -123,11 +122,11 @@ func (s *sidebar) setLikedCount(n int) {
 	s.likedCount.SetTooltipText(fmt.Sprintf("%d songs", n))
 }
 
-func (s *sidebar) setPlaylists(pls []spotify.Playlist) {
-	s.playlists = pls
+// renderPlaylists lists the library playlists the app holds.
+func (s *sidebar) renderPlaylists() {
 	s.lists.RemoveAll()
 	s.listRows = map[string]playlistRow{}
-	for _, pl := range pls {
+	for _, pl := range s.app.playlists {
 		art := newCover(s.app.tex, 32)
 		// Spotify's smallest playlist picture is 60px.
 		art.setURL(spotify.SmallestImage(pl.Images, 60))

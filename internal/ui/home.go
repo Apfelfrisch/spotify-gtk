@@ -24,7 +24,7 @@ func (a *App) showHome() {
 		if err != nil {
 			a.log.Warn("recently played", "error", err)
 		}
-		pls, err := a.api.MyPlaylists(ctx, 200)
+		pls, err := a.api.MyPlaylists(ctx, maxPlaylists)
 		if err != nil {
 			a.log.Warn("playlists", "error", err)
 		}

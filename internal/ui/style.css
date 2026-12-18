@@ -76,6 +76,18 @@
   margin: 6px;
 }
 
+.track-menu {
+  min-width: 220px;
+}
+
+.track-menu separator {
+  margin: 6px 0;
+}
+
+.menu-heading {
+  margin: 6px 12px;
+}
+
 .page-switcher {
   margin: 0 18px 6px 18px;
 }
@@ -133,12 +145,15 @@ flowboxchild {
 }
 
 .like:not(.saved):not(.always),
-.queue {
+.queue,
+.more > button {
   opacity: 0;
 }
 
 .track-list > row:hover .like,
 .track-list > row:hover .queue,
+.track-list > row:hover .more > button,
+.more > button:checked,
 .like.saved {
   opacity: 1;
 }

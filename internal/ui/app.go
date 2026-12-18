@@ -66,6 +66,8 @@ type App struct {
 	StartURI string
 
 	user *spotify.User
+	// playlists are the ones in the user's library, as the sidebar lists them.
+	playlists []spotify.Playlist
 	// latestLiked holds the most recently liked songs, for Liked Songs'
 	// cover on Home.
 	latestLiked []spotify.Track
@@ -423,7 +425,7 @@ func (a *App) loadLibrary() {
 			wg         sync.WaitGroup
 		)
 		wg.Go(func() { user, uerr = a.api.Me(ctx) })
-		wg.Go(func() { pls, perr = a.api.MyPlaylists(ctx, 200) })
+		wg.Go(func() { pls, perr = a.api.MyPlaylists(ctx, maxPlaylists) })
 		wg.Go(func() { liked, lerr = a.api.SavedTracks(ctx, 20, 0) })
 		wg.Wait()
 		for _, err := range []error{uerr, perr, lerr} {
@@ -439,7 +441,7 @@ func (a *App) loadLibrary() {
 				a.log.Warn("profile", "error", uerr)
 			}
 			if perr == nil {
-				a.side.setPlaylists(pls)
+				a.setPlaylists(pls)
 			} else {
 				a.log.Warn("playlists", "error", perr)
 			}
@@ -762,10 +764,11 @@ func (a *App) showSearch() {
 
 // likedURI is the user's Liked Songs as a player context.
 func (a *App) likedURI() string {
-	if a.user == nil {
+	id := a.userID()
+	if id == "" {
 		return ""
 	}
-	return "spotify:user:" + a.user.ID + ":collection"
+	return "spotify:user:" + id + ":collection"
 }
 
 func (a *App) showLiked() {
@@ -974,9 +977,20 @@ func (a *App) showPlaylist(pl spotify.Playlist) {
 		if pl.Description != "" {
 			sub += " · " + pl.Description
 		}
+		owned := pl.OwnedBy(a.userID())
+		followed := !owned && a.savedFlag(ctx, pl.URI)
 		return func() page {
 			h := header{kind: "Playlist", title: pl.Name, sub: escape(sub), cover: spotify.SmallestImage(pl.Images, 300), sortable: "Custom order"}
-			return a.newTrackPage(h, pl.URI, tracks, true).page()
+			if !owned {
+				h.extra = []*gtk.Widget{&a.newFollowButton(pl, followed).Widget}
+			}
+			p := a.newTrackPage(h, pl.URI, tracks, true)
+			if pl.EditableBy(a.userID()) {
+				p.list.remove = &trackAction{label: "Remove from This Playlist", do: func(t spotify.Track) {
+					a.removeFromPlaylist(pl, t, func() { p.list.dropURI(t.URI) })
+				}}
+			}
+			return p.page()
 		}, nil
 	})
 }

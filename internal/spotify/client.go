@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 )
 
-// Doer performs a Web API request and returns the JSON body.
+// Doer performs a Web API request and returns the JSON body. A non-nil
+// body is sent JSON-encoded.
 type Doer interface {
-	WebAPI(ctx context.Context, method, path string, query url.Values) (json.RawMessage, error)
+	WebAPI(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error)
 }
 
 // Client wraps a Doer with typed endpoints. Response caching is the Doer's
@@ -32,7 +34,7 @@ func New(d Doer) *Client {
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
-	body, err := c.d.WebAPI(ctx, "GET", path, q)
+	body, err := c.d.WebAPI(ctx, "GET", path, q, nil)
 	if err != nil {
 		return fmt.Errorf("GET %s: %w", path, err)
 	}
@@ -41,6 +43,13 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("GET %s: decode: %w", path, err)
+	}
+	return nil
+}
+
+func (c *Client) send(ctx context.Context, method, path string, q url.Values, body any) error {
+	if _, err := c.d.WebAPI(ctx, method, path, q, body); err != nil {
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	return nil
 }
@@ -150,7 +159,8 @@ func (c *Client) SavedAlbums(ctx context.Context, max int) ([]Album, error) {
 	}
 }
 
-// MyPlaylists returns the user's playlists (owned and followed).
+// MyPlaylists returns the user's playlists (owned and followed) and notes
+// them as saved.
 func (c *Client) MyPlaylists(ctx context.Context, max int) ([]Playlist, error) {
 	var out []Playlist
 	for offset := 0; ; offset += 50 {
@@ -158,7 +168,13 @@ func (c *Client) MyPlaylists(ctx context.Context, max int) ([]Playlist, error) {
 		if err := c.get(ctx, "v1/me/playlists", paging(50, offset), &p); err != nil {
 			return out, err
 		}
-		out = append(out, compact(p.Items, func(p Playlist) bool { return p.ID != "" })...)
+		items := compact(p.Items, func(p Playlist) bool { return p.ID != "" })
+		out = append(out, items...)
+		c.mu.Lock()
+		for _, pl := range items {
+			c.saved[pl.URI] = true
+		}
+		c.mu.Unlock()
 		if p.Next == "" || len(p.Items) == 0 || (max > 0 && len(out) >= max) {
 			return out, nil
 		}
@@ -169,7 +185,7 @@ func (c *Client) MyPlaylists(ctx context.Context, max int) ([]Playlist, error) {
 func (c *Client) Playlist(ctx context.Context, id string) (*Playlist, error) {
 	var p Playlist
 	q := url.Values{}
-	q.Set("fields", "id,uri,name,description,images,owner,items.total")
+	q.Set("fields", "id,uri,name,description,images,owner,collaborative,items.total")
 	if err := c.get(ctx, "v1/playlists/"+id, q, &p); err != nil {
 		return nil, err
 	}
@@ -197,6 +213,47 @@ func (c *Client) PlaylistTracks(ctx context.Context, id string, max int) ([]Trac
 			return out, nil
 		}
 	}
+}
+
+// playlistBatch is the most items one playlist edit may name.
+const playlistBatch = 100
+
+// AddToPlaylist appends the URIs to a playlist the user owns or
+// collaborates on.
+func (c *Client) AddToPlaylist(ctx context.Context, id string, uris []string) error {
+	return c.editPlaylist(ctx, "POST", id, uris, func(chunk []string) any {
+		return struct {
+			URIs []string `json:"uris"`
+		}{chunk}
+	})
+}
+
+// RemoveFromPlaylist removes every occurrence of the URIs from a playlist
+// the user owns or collaborates on.
+func (c *Client) RemoveFromPlaylist(ctx context.Context, id string, uris []string) error {
+	type item struct {
+		URI string `json:"uri"`
+	}
+	return c.editPlaylist(ctx, "DELETE", id, uris, func(chunk []string) any {
+		items := make([]item, len(chunk))
+		for i, u := range chunk {
+			items[i] = item{u}
+		}
+		return struct {
+			Items []item `json:"items"`
+		}{items}
+	})
+}
+
+// editPlaylist sends the URIs to a playlist's items in batches, each as the
+// body built for it.
+func (c *Client) editPlaylist(ctx context.Context, method, id string, uris []string, body func(chunk []string) any) error {
+	for chunk := range slices.Chunk(uris, playlistBatch) {
+		if err := c.send(ctx, method, "v1/playlists/"+id+"/items", nil, body(chunk)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Album fetches album metadata.
@@ -559,9 +616,9 @@ func (c *Client) SavedCached(uri string) (saved, known bool) {
 	return saved, known
 }
 
-// SetSaved adds (save=true) or removes a track, album or artist from the
-// user's library via the consolidated /me/library endpoint. Artists need the
-// user-follow-modify scope.
+// SetSaved adds (save=true) or removes a track, album, artist or playlist
+// from the user's library via the consolidated /me/library endpoint; for a
+// playlist that is following it. Artists need the user-follow-modify scope.
 func (c *Client) SetSaved(ctx context.Context, uri string, save bool) error {
 	method := "PUT"
 	if !save {
@@ -569,7 +626,7 @@ func (c *Client) SetSaved(ctx context.Context, uri string, save bool) error {
 	}
 	q := url.Values{}
 	q.Set("uris", uri)
-	if _, err := c.d.WebAPI(ctx, method, "v1/me/library", q); err != nil {
+	if err := c.send(ctx, method, "v1/me/library", q, nil); err != nil {
 		return err
 	}
 	c.mu.Lock()

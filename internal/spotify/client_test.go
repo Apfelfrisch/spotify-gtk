@@ -10,12 +10,17 @@ import (
 )
 
 type fakeDoer struct {
-	calls []string
-	resp  func(method, path string, q url.Values) (any, error)
+	calls  []string
+	bodies []string
+	resp   func(method, path string, q url.Values) (any, error)
 }
 
-func (f *fakeDoer) WebAPI(_ context.Context, method, path string, q url.Values) (json.RawMessage, error) {
+func (f *fakeDoer) WebAPI(_ context.Context, method, path string, q url.Values, body any) (json.RawMessage, error) {
 	f.calls = append(f.calls, method+" "+path+"?"+q.Encode())
+	if body != nil {
+		b, _ := json.Marshal(body)
+		f.bodies = append(f.bodies, string(b))
+	}
 	v, err := f.resp(method, path, q)
 	if err != nil {
 		return nil, err
@@ -312,5 +317,53 @@ func TestSavedCachesFlagsAndFollowsSetSaved(t *testing.T) {
 	}
 	if saved, known := c.SavedCached("spotify:track:c"); !saved || !known {
 		t.Fatal("AllSavedTracks did not seed the cache")
+	}
+}
+
+func TestPlaylistEdits(t *testing.T) {
+	d := &fakeDoer{resp: func(method, path string, q url.Values) (any, error) {
+		switch method + " " + path {
+		case "POST v1/playlists/p1/items", "DELETE v1/playlists/p1/items":
+			return map[string]string{"snapshot_id": "s"}, nil
+		}
+		return nil, errors.New("unexpected " + method + " " + path)
+	}}
+	c := New(d)
+	ctx := context.Background()
+
+	uris := make([]string, playlistBatch+1)
+	for i := range uris {
+		uris[i] = fmt.Sprintf("spotify:track:%d", i)
+	}
+	if err := c.AddToPlaylist(ctx, "p1", uris); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveFromPlaylist(ctx, "p1", []string{"spotify:track:7"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.bodies) != 3 {
+		t.Fatalf("sent %d bodies, want 2 add batches and 1 remove", len(d.bodies))
+	}
+	if want := `{"uris":["spotify:track:100"]}`; d.bodies[1] != want {
+		t.Fatalf("second add batch = %s, want %s", d.bodies[1], want)
+	}
+	if want := `{"items":[{"uri":"spotify:track:7"}]}`; d.bodies[2] != want {
+		t.Fatalf("remove body = %s, want %s", d.bodies[2], want)
+	}
+}
+
+func TestPlaylistEditableBy(t *testing.T) {
+	var own, collab, other Playlist
+	own.Owner.ID = "me"
+	collab.Owner.ID, collab.Collaborative = "them", true
+	other.Owner.ID = "them"
+	for _, tc := range []struct {
+		pl   Playlist
+		user string
+		want bool
+	}{{own, "me", true}, {collab, "me", true}, {other, "me", false}, {Playlist{}, "", false}} {
+		if got := tc.pl.EditableBy(tc.user); got != tc.want {
+			t.Errorf("%+v.EditableBy(%q) = %v, want %v", tc.pl.Owner, tc.user, got, tc.want)
+		}
 	}
 }

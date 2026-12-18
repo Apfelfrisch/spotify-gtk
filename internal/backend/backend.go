@@ -444,6 +444,12 @@ func (b *Backend) AddToQueue(ctx context.Context, uri string) error {
 	return err
 }
 
+// RemoveFromQueue drops the first upcoming queued entry of uri.
+func (b *Backend) RemoveFromQueue(ctx context.Context, uri string) error {
+	_, err := b.call(ctx, daemon.ApiRequestTypeRemoveFromQueue, uri)
+	return err
+}
+
 // Token returns a Web API access token for the logged-in session.
 func (b *Backend) Token(ctx context.Context) (string, error) {
 	res, err := b.call(ctx, daemon.ApiRequestTypeToken, nil)

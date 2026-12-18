@@ -25,7 +25,7 @@ import (
 )
 
 type Doer interface {
-	WebAPI(ctx context.Context, method, path string, query url.Values) (json.RawMessage, error)
+	WebAPI(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error)
 }
 
 // Cache is a Doer that answers GET requests for cacheable endpoints from
@@ -60,9 +60,9 @@ func New(next Doer, disk *diskcache.Store, log *slog.Logger) *Cache {
 	return &Cache{next: next, disk: disk, log: log, now: time.Now, invalid: map[string]time.Time{}}
 }
 
-func (c *Cache) WebAPI(ctx context.Context, method, path string, query url.Values) (json.RawMessage, error) {
+func (c *Cache) WebAPI(ctx context.Context, method, path string, query url.Values, payload any) (json.RawMessage, error) {
 	if method != "GET" {
-		body, err := c.next.WebAPI(ctx, method, path, query)
+		body, err := c.next.WebAPI(ctx, method, path, query, payload)
 		if err == nil {
 			for _, prefix := range invalidatedBy(path) {
 				c.Invalidate(prefix)
@@ -72,7 +72,7 @@ func (c *Cache) WebAPI(ctx context.Context, method, path string, query url.Value
 	}
 	ttl := ttlFor(path)
 	if ttl == 0 {
-		return c.next.WebAPI(ctx, method, path, query)
+		return c.next.WebAPI(ctx, method, path, query, payload)
 	}
 	key := path
 	if len(query) > 0 {
@@ -128,7 +128,7 @@ func (c *Cache) fresh(e *entry, ttl time.Duration) bool {
 // fetch asks Spotify; concurrent requests for one key share the answer.
 func (c *Cache) fetch(ctx context.Context, key, path string, query url.Values) (json.RawMessage, error) {
 	ch := c.fetches.DoChan(key, func() (any, error) {
-		body, err := c.next.WebAPI(ctx, "GET", path, query)
+		body, err := c.next.WebAPI(ctx, "GET", path, query, nil)
 		if err == nil {
 			c.save(entry{header{key, c.now()}, body})
 		}

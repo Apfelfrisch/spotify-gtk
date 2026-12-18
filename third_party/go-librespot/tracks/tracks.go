@@ -84,33 +84,39 @@ func (tl *List) TrySeek(ctx context.Context, f func(track *connectpb.ContextTrac
 // seekQueue positions the list on track if the queue holds it, dropping the
 // entries ahead of it, and reports whether it did.
 func (tl *List) seekQueue(track *connectpb.ContextTrack) bool {
-	// queue[0] is the track playing right now, so a jump can only target what
-	// comes after it.
+	i := tl.upcomingQueueIndex(track)
+	if i < 0 {
+		return false
+	}
+
+	// Everything queued ahead of the chosen track is skipped, and the chosen
+	// one becomes the queue entry now playing.
+	tl.queue = tl.queue[i:]
+	tl.playingQueue = true
+	return true
+}
+
+// upcomingQueueIndex finds track among the queued tracks still to play, or
+// returns -1. Queue entries carry a uid, so when the caller names one an exact
+// uid match is the only evidence the queued copy is the one meant.
+func (tl *List) upcomingQueueIndex(track *connectpb.ContextTrack) int {
+	// queue[0] is the track playing right now when the queue plays.
 	start := 0
 	if tl.playingQueue {
 		start = 1
 	}
 
-	// Queue entries carry a uid, so when the caller names one an exact uid
-	// match is the only evidence the queued copy was what got clicked.
 	match := func(queued *connectpb.ContextTrack) bool { return queued.Uid == track.Uid }
 	if len(track.Uid) == 0 {
 		match = ContextTrackComparator(tl.ctx.Type(), track)
 	}
 
 	for i := start; i < len(tl.queue); i++ {
-		if !match(tl.queue[i]) {
-			continue
+		if match(tl.queue[i]) {
+			return i
 		}
-
-		// Everything queued ahead of the chosen track is skipped, and the
-		// chosen one becomes the queue entry now playing.
-		tl.queue = tl.queue[i:]
-		tl.playingQueue = true
-		return true
 	}
-
-	return false
+	return -1
 }
 
 // TrySeekTo positions the list at track, whether it is queued or part of the
@@ -403,6 +409,17 @@ func (tl *List) AddToQueue(track *connectpb.ContextTrack) {
 
 	track.Metadata["is_queued"] = "true"
 	tl.queue = append(tl.queue, track)
+}
+
+// RemoveFromQueue drops the first upcoming queue entry matching track; the
+// entry playing stays. It reports whether one was removed.
+func (tl *List) RemoveFromQueue(track *connectpb.ContextTrack) bool {
+	i := tl.upcomingQueueIndex(track)
+	if i < 0 {
+		return false
+	}
+	tl.queue = slices.Delete(tl.queue, i, i+1)
+	return true
 }
 
 func (tl *List) SetQueue(_ []*connectpb.ContextTrack, next []*connectpb.ContextTrack) {

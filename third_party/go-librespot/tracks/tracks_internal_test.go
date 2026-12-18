@@ -242,6 +242,26 @@ func (suite *TrackListInternalSuite) TestSeekToQueuedTrackWithoutUid() {
 	suite.Equal("spotify:track:queued2", suite.list.CurrentTrack().Uri)
 }
 
+// TestRemoveFromQueue drops the named upcoming entry and leaves the rest, and
+// the entry playing right now, in place.
+func (suite *TrackListInternalSuite) TestRemoveFromQueue() {
+	suite.playingContext(5)
+
+	suite.list.AddToQueue(queued("q1", "spotify:track:queued1"))
+	suite.list.AddToQueue(queued("q2", "spotify:track:queued2"))
+	suite.list.AddToQueue(queued("q3", "spotify:track:queued2"))
+	suite.list.SetPlayingQueue(true)
+
+	suite.False(suite.list.RemoveFromQueue(&connectpb.ContextTrack{Uri: "spotify:track:queued1"}), "the playing entry stays")
+	suite.True(suite.list.RemoveFromQueue(&connectpb.ContextTrack{Uri: "spotify:track:queued2"}))
+	suite.False(suite.list.RemoveFromQueue(&connectpb.ContextTrack{Uri: "spotify:track:queued2", Uid: "q2"}), "q2 was the one removed")
+
+	upcoming := suite.list.UpcomingQueue()
+	suite.Require().Len(upcoming, 1)
+	suite.Equal("q3", upcoming[0].Uid)
+	suite.Equal("spotify:track:queued1", suite.list.CurrentTrack().Uri)
+}
+
 // A snapshot leaves the list behind: it is read from another goroutine while
 // the list carries on being queued into and walked, so it must share nothing —
 // least of all the metadata map ContextTrackToProvidedTrack hands straight over.

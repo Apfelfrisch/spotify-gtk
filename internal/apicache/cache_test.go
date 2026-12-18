@@ -23,7 +23,7 @@ type fakeAPI struct {
 	err   error
 }
 
-func (f *fakeAPI) WebAPI(_ context.Context, method, path string, q url.Values) (json.RawMessage, error) {
+func (f *fakeAPI) WebAPI(_ context.Context, method, path string, q url.Values, _ any) (json.RawMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method+" "+path+"?"+q.Encode())
@@ -52,7 +52,7 @@ func newCache(api *fakeAPI, dir string) (*Cache, *clock) {
 
 func get(t *testing.T, ctx context.Context, c *Cache, path string) string {
 	t.Helper()
-	body, err := c.WebAPI(ctx, "GET", path, url.Values{"limit": {"50"}})
+	body, err := c.WebAPI(ctx, "GET", path, url.Values{"limit": {"50"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestWritesInvalidateTheLibrary(t *testing.T) {
 	ctx := context.Background()
 	get(t, ctx, c, "v1/me/tracks")
 	get(t, ctx, c, "v1/albums/a")
-	if _, err := c.WebAPI(ctx, "PUT", "v1/me/library", url.Values{"uris": {"spotify:track:t"}}); err != nil {
+	if _, err := c.WebAPI(ctx, "PUT", "v1/me/library", url.Values{"uris": {"spotify:track:t"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	clk.t = clk.t.Add(time.Second)
@@ -189,10 +189,10 @@ func TestStaleResponseStandsInForFailures(t *testing.T) {
 	}
 
 	api.err = fmt.Errorf("%w (token rejected)", webapi.ErrNotAuthorized)
-	if _, err := c.WebAPI(ctx, "GET", "v1/artists/x/albums", url.Values{"limit": {"50"}}); !errors.Is(err, webapi.ErrNotAuthorized) {
+	if _, err := c.WebAPI(ctx, "GET", "v1/artists/x/albums", url.Values{"limit": {"50"}}, nil); !errors.Is(err, webapi.ErrNotAuthorized) {
 		t.Fatalf("an auth failure must not be hidden, got %v", err)
 	}
-	if _, err := c.WebAPI(ctx, "GET", "v1/artists/y/albums", nil); err == nil {
+	if _, err := c.WebAPI(ctx, "GET", "v1/artists/y/albums", nil, nil); err == nil {
 		t.Fatal("expected the error when nothing is cached")
 	}
 }

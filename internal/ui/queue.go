@@ -63,6 +63,24 @@ func (p *queuePanel) advanceTo(uri string) {
 	}
 }
 
+// remove takes the first queued entry of t out of the player's queue and
+// then out of the panel.
+func (p *queuePanel) remove(t spotify.Track) {
+	a := p.app
+	a.do("remove from queue", func(ctx context.Context) error {
+		if err := a.be.RemoveFromQueue(ctx, t.URI); err != nil {
+			return err
+		}
+		runOnMain(func() {
+			if i := slices.IndexFunc(p.tracks, func(q spotify.Track) bool { return q.URI == t.URI }); i >= 0 {
+				p.tracks = slices.Delete(p.tracks, i, i+1)
+				p.changed()
+			}
+		})
+		return nil
+	})
+}
+
 func (p *queuePanel) clear() {
 	if len(p.tracks) > 0 {
 		p.tracks = nil
@@ -98,6 +116,7 @@ func (p *queuePanel) render() {
 	tracks := slices.Clone(p.tracks)
 	p.list = a.newTrackList("", tracks, true)
 	p.list.hideAlbum, p.list.hideQueueAction = true, true
+	p.list.remove = &trackAction{label: "Remove from Queue", do: p.remove}
 	p.list.onActivate = func(pos int) {
 		uri := tracks[pos].URI
 		a.do("skip", func(ctx context.Context) error { return a.be.SkipTo(ctx, uri) })

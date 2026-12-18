@@ -52,12 +52,23 @@ type Playlist struct {
 		ID          string `json:"id"`
 		DisplayName string `json:"display_name"`
 	} `json:"owner"`
-	Tracks struct {
+	Collaborative bool `json:"collaborative"`
+	Tracks        struct {
 		Total int `json:"total"`
 	} `json:"tracks"` // deprecated name, still sent
 	Items struct {
 		Total int `json:"total"`
 	} `json:"items"`
+}
+
+// EditableBy reports whether the user may add and remove the playlist's
+// tracks: they own it or it is collaborative.
+func (p Playlist) EditableBy(userID string) bool {
+	return p.Collaborative || p.OwnedBy(userID)
+}
+
+func (p Playlist) OwnedBy(userID string) bool {
+	return userID != "" && p.Owner.ID == userID
 }
 
 // TrackCount works with both the old and the 2026 field name.

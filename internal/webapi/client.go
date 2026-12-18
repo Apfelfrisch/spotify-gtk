@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,11 +34,19 @@ func NewClient(auth *Auth) *Client {
 // Auth exposes the token manager (for login / logout).
 func (c *Client) Auth() *Auth { return c.auth }
 
-// WebAPI performs one request and returns the JSON body (nil on 204).
-// A single 429 is retried after Retry-After when it is short.
-func (c *Client) WebAPI(ctx context.Context, method, path string, query url.Values) (json.RawMessage, error) {
+// WebAPI performs one request and returns the JSON body (nil on 204). A
+// non-nil body is sent as JSON. A single 429 is retried after Retry-After
+// when it is short.
+func (c *Client) WebAPI(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error) {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("spotify api %s %s: encode body: %w", method, path, err)
+		}
+	}
 	for attempt := 0; ; attempt++ {
-		body, retry, err := c.once(ctx, method, path, query)
+		body, retry, err := c.once(ctx, method, path, query, payload)
 		if err == nil {
 			return body, nil
 		}
@@ -53,7 +62,7 @@ func (c *Client) WebAPI(ctx context.Context, method, path string, query url.Valu
 	}
 }
 
-func (c *Client) once(ctx context.Context, method, path string, query url.Values) (json.RawMessage, time.Duration, error) {
+func (c *Client) once(ctx context.Context, method, path string, query url.Values, payload []byte) (json.RawMessage, time.Duration, error) {
 	tok, err := c.auth.Token(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -62,9 +71,16 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	var reqBody io.Reader
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
 	if err != nil {
 		return nil, 0, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")

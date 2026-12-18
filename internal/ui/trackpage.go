@@ -52,13 +52,16 @@ func (a *App) newTrackPage(h header, contextURI string, tracks []spotify.Track, 
 	title := label(h.title, "hero-title")
 	title.SetTooltipText(h.title)
 	appendTo(info, &title.Widget)
-	line := escape(trackStats(tracks))
-	if h.sub != "" {
-		line = h.sub + " · " + line
-	}
 	sub := a.artistLabel("dim-label")
-	sub.label.SetMarkup(line)
-	sub.label.SetTooltipMarkup(line)
+	v.onTracksChanged = func() {
+		line := escape(trackStats(v.all))
+		if h.sub != "" {
+			line = h.sub + " · " + line
+		}
+		sub.label.SetMarkup(line)
+		sub.label.SetTooltipMarkup(line)
+	}
+	v.onTracksChanged()
 	appendTo(info, &sub.label.Widget)
 	info.SetValign(gtk.AlignEndValue)
 	info.SetHexpand(true)
@@ -210,13 +213,29 @@ func fmtTotal(ms int64) string {
 // saved is the current state; the button says "Like" while the item is not
 // in the library and "Dislike" while it is.
 func (a *App) newLikeButton(uri string, saved bool) *gtk.Button {
+	return newLibraryButton(saved, "Dislike", "Like", func(want bool, done func(ok bool)) {
+		a.setSaved(uri, want, done)
+	})
+}
+
+// newFollowButton follows or unfollows pl; followed is the current state.
+func (a *App) newFollowButton(pl spotify.Playlist, followed bool) *gtk.Button {
+	return newLibraryButton(followed, "Unfollow", "Follow", func(want bool, done func(ok bool)) {
+		a.followPlaylist(pl, want, done)
+	})
+}
+
+// newLibraryButton toggles an item in the user's library: saved is the
+// current state, inLabel and outLabel what the button says while the item is
+// in the library or not, and set makes the change, calling done after.
+func newLibraryButton(saved bool, inLabel, outLabel string, set func(want bool, done func(ok bool))) *gtk.Button {
 	b, content := contentButton("pill")
 	render := func() {
 		if saved {
-			content.SetLabel("Dislike")
+			content.SetLabel(inLabel)
 			content.SetIconName("sg-heart-filled-symbolic")
 		} else {
-			content.SetLabel("Like")
+			content.SetLabel(outLabel)
 			content.SetIconName("sg-heart-symbolic")
 		}
 	}
@@ -224,7 +243,7 @@ func (a *App) newLikeButton(uri string, saved bool) *gtk.Button {
 		want := !saved
 		b.SetSensitive(false)
 		b.Ref()
-		a.setSaved(uri, want, func(ok bool) {
+		set(want, func(ok bool) {
 			defer b.Unref()
 			b.SetSensitive(true)
 			if ok {

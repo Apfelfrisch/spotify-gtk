@@ -125,10 +125,21 @@ type trackListView struct {
 	onNearEnd func()
 	// onActivate, if set, replaces playing the clicked track in contextURI.
 	onActivate func(pos int)
+	// remove, if set, offers to take a row's track out of where the list
+	// got it from (a playlist, the queue).
+	remove *trackAction
+	// onTracksChanged, if set, is called when tracks are added or dropped.
+	onTracksChanged func()
 	// Library membership of the rows is looked up lazily as they are shown,
 	// see loadSaved.
 	savedLoading bool
 	savedFailed  bool
+}
+
+// trackAction is something a row's menu does with its track.
+type trackAction struct {
+	label string
+	do    func(t spotify.Track)
 }
 
 type trackRow struct {
@@ -143,6 +154,7 @@ type trackRow struct {
 	track   spotify.Track
 	queue   *gtk.Button
 	like    *gtk.Button
+	more    *gtk.MenuButton
 	dur     *gtk.Label
 }
 
@@ -200,6 +212,8 @@ func (v *trackListView) newRow() *trackRow {
 	}, "flat", "circular", "like")
 	r.like.SetValign(gtk.AlignCenterValue)
 
+	r.more = v.rowMenu(r)
+
 	r.dur = durationLabel("")
 
 	r.root = hbox(12, &lead.Widget)
@@ -208,12 +222,28 @@ func (v *trackListView) newRow() *trackRow {
 		r.cover = newCover(a.tex, rowCover)
 		appendTo(r.root, r.cover.widget())
 	}
-	for _, w := range []*gtk.Widget{&center.Widget, &r.album.Widget, &r.queue.Widget, &r.like.Widget, &r.dur.Widget} {
+	for _, w := range []*gtk.Widget{&center.Widget, &r.album.Widget, &r.queue.Widget, &r.like.Widget, &r.more.Widget, &r.dur.Widget} {
 		appendTo(r.root, w)
 	}
 	r.album.SetVisible(!v.hideAlbum)
 	r.queue.SetVisible(!v.hideQueueAction)
 	return r
+}
+
+// rowMenu offers what else can be done with a row's track. Its content is
+// built each time it opens, so it lists the playlists as they are then.
+func (v *trackListView) rowMenu(r *trackRow) *gtk.MenuButton {
+	mb, pop := popoverButton("view-more-symbolic", "More", &vbox(0).Widget)
+	mb.AddCssClass("flat")
+	mb.AddCssClass("circular")
+	mb.AddCssClass("more")
+	mb.SetValign(gtk.AlignCenterValue)
+	onShow(&pop.Widget, func() {
+		box := v.app.trackMenu(r.track, v.remove, pop.Popdown)
+		pop.SetChild(&box.Widget)
+		box.Unref()
+	})
+	return mb
 }
 
 // spaceOf makes w take up its room without being seen or used.
@@ -247,9 +277,9 @@ func (v *trackListView) columnHeader(sortable bool) *gtk.Widget {
 	if !v.hideAlbum {
 		appendTo(box, v.textColumn("ALBUM", orderAlbum, sortable))
 	}
-	// Room for the row's queue and like buttons: unseen copies of them, so
-	// the widths match whatever the theme makes of them.
-	for _, shown := range []bool{!v.hideQueueAction, true} {
+	// Room for the row's queue, like and menu buttons: unseen copies of
+	// them, so the widths match whatever the theme makes of them.
+	for _, shown := range []bool{!v.hideQueueAction, true, true} {
 		if shown {
 			appendTo(box, spaceOf(&button("", "list-add-symbolic", nil, "flat", "circular").Widget))
 		}
@@ -391,6 +421,30 @@ func (v *trackListView) allSaved() {
 	}
 }
 
+func (v *trackListView) tracksChanged() {
+	if v.onTracksChanged != nil {
+		v.onTracksChanged()
+	}
+}
+
+// dropURI takes every occurrence of uri out of the list. Unless the list is
+// filtered or sorted, only those rows go, so the rest stay where they are.
+func (v *trackListView) dropURI(uri string) {
+	defer v.tracksChanged()
+	if v.reordered() {
+		v.all = slices.DeleteFunc(v.all, func(t spotify.Track) bool { return t.URI == uri })
+		v.apply()
+		return
+	}
+	for i := len(v.all) - 1; i >= 0; i-- {
+		if v.all[i].URI == uri {
+			v.all = slices.Delete(v.all, i, i+1)
+			v.tracks = v.all
+			v.model.Remove(uint32(i))
+		}
+	}
+}
+
 // setQuery shows only the tracks whose title, artists or album contain q.
 func (v *trackListView) setQuery(q string) {
 	q = strings.ToLower(strings.TrimSpace(q))
@@ -448,6 +502,7 @@ func (v *trackListView) apply() {
 // appendTracks adds a loaded batch at the end of the source order.
 func (v *trackListView) appendTracks(more []spotify.Track) {
 	v.all = append(v.all, more...)
+	defer v.tracksChanged()
 	if v.reordered() {
 		v.apply()
 		return
