@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=spotify-go
+GenericName=Music Player
+Comment=Lightweight native Spotify client
+Exec=spotify-go
+Icon=spotify-go
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;spotify;player;stream;
+StartupWMClass=dev.nils.spotify-go
